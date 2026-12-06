@@ -1,0 +1,111 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # First gate: all-language static checks (fail-fast in seconds)
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Python lint + format check
+        run: |
+          uv venv
+          uv pip install ruff
+          .venv/bin/ruff check .
+          .venv/bin/ruff format --check .
+      - name: TS type check + prettier
+        run: |
+          cd plugins/opencode
+          bun install --frozen-lockfile
+          npx tsc --noEmit
+          npx prettier --check "*.ts" "core/*.ts"
+      - name: Markdown format check (prettier)
+        run: plugins/opencode/node_modules/.bin/prettier --check "**/*.md"
+      - name: shellcheck
+        run: |
+          sudo apt-get install -y shellcheck
+          shellcheck -S warning scripts/*.sh
+      - name: English-only source gate (no non-ASCII regression)
+        run: bash scripts/check_english_only.sh --baseline
+      - name: Version consistency (5 spots + hardcode guard via check_version.sh)
+        run: scripts/check_version.sh
+
+  # Commit convention: push validates the latest commit; PR validates the title (after squash merge the title becomes the commit message)
+  commit-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 'Validate commit/PR title (type(scope): description; signoff optional)'
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            scripts/check_commit_msg.sh --title "${{ github.event.pull_request.title }}"
+          else
+            git log -1 --pretty=%B | scripts/check_commit_msg.sh /dev/stdin
+          fi
+
+  test-python:
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-14: re-enable when the repo goes public (ARM runners are unavailable
+        # for private repos: "configuration 'macos-14-arm64-us-default' is not supported")
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # Locked install: pyproject declares open lower bounds, so unpinned resolution
+      # pulls an unverified future universe (py3.14 + fastapi 0.165 + httpx2). Test
+      # what the lockfile ships; only the test runners themselves stay unpinned.
+      - name: Install dependencies (locked to uv.lock, incl. fastembed extra)
+        run: |
+          uv sync --frozen --extra fastembed --python 3.11
+          uv pip install pytest pytest-asyncio pytest-cov
+      - name: fastembed model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentstore-fastembed
+          key: fastembed-e5-large-v1
+      - name: Warm up model cache on first run (online download, offline afterwards)
+        env:
+          HF_HUB_OFFLINE: "0"
+          # fastembed resolves its cache dir from FASTEMBED_CACHE_PATH; without this the
+          # warmup downloads into fastembed's default dir and the cached path stays empty
+          FASTEMBED_CACHE_PATH: ~/.cache/agentstore-fastembed
+        # must match tests/test_config.yaml (intfloat/multilingual-e5-large): conftest.py
+        # forces HF_HUB_OFFLINE=1, so a model absent from this cache fails app startup
+        run: .venv/bin/python -c "from fastembed import TextEmbedding; TextEmbedding('intfloat/multilingual-e5-large')" || true
+      - name: pytest full run + coverage gate
+        run: |
+          .venv/bin/python -m pytest tests -q \
+            --cov=agentstore --cov=agentstore_cli --cov=api_server --cov=mcp_server \
+            --cov-report=term-missing --cov-fail-under=60
+
+  test-ts:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Plugin tests
+        run: |
+          cd plugins/opencode
+          bun install --frozen-lockfile
+          bun test
+
+  # Aggregate gate (branch protection hooks only this check; new checks need no protection changes)
+  gate:
+    needs: [lint, commit-lint, test-python, test-ts]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "✅ All checks passed"

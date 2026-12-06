@@ -1,0 +1,11 @@
+# AgentStore credentials file (fill in your object storage AK/SK and endpoint)
+# Source: ask your admin, or create one in your cloud vendor console
+export VECTOR_ACCESS_KEY="fill-in AccessKey"
+export VECTOR_SECRET_KEY="fill-in SecretKey"
+export VECTOR_ENDPOINT="https://eos-vectors.jinan.cmecloud.cn"
+export VECTOR_REGION="jinan1"
+export S3_ENDPOINT="https://eos-jinan-1.cmecloud.cn"
+
+# AI gateway (for LLM memory refinement, OpenAI-compatible endpoint)
+export AIGATEWAY_BASE_URL="fill-in AI gateway URL (e.g. http://<host>/aigateway)"
+export AIGATEWAY_API_KEY="fill-in AI gateway key"

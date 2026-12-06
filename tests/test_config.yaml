@@ -1,0 +1,39 @@
+# Test-only config: storage/vector store are local mocks; LLM goes through the AI gateway (conftest injects AIGATEWAY_* env vars)
+storage:
+  backend: local
+  path: /tmp/agentstore-test-data
+
+vector_store:
+  provider: qdrant
+  qdrant:
+    path: /tmp/qdrant-test
+    collection_name: mem0test
+    embedding_model_dims: 1024
+
+llm:
+  provider: openai
+  config:
+    model: kimi-k3
+    openai_base_url: ${AIGATEWAY_BASE_URL}
+    api_key: ${AIGATEWAY_API_KEY}
+    is_reasoning_model: true
+    max_tokens: 2000
+
+# fastembed offline cache (/tmp/fastembed_cache), no network dependency
+embedder:
+  provider: fastembed
+  config:
+    model: intfloat/multilingual-e5-large
+
+# Test environment: idle auto-loop disabled (a fresh state with last_activity=0 counts as
+# permanently idle and would fire immediately, racing test assertions); manual trigger unaffected
+sync:
+  directory: /tmp/test-sync-dir
+memory:
+  # Disable the exact-hash dedup throttle: integration tests keep legacy sweep-on-every-write
+  # semantics (test_exact_hash_dedup_on_write); throttle itself covered by test_dedup_throttle.py
+  exact_hash_dedup_interval_seconds: 0
+consolidation:
+  auto: false
+  rules:
+    max_rules_per_cluster: 1   # tests default to the single-rule path (multi-rule path covered by dedicated tests)

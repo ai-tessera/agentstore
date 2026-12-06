@@ -1,0 +1,119 @@
+[project]
+name = "agentstore"
+version = "0.0.1"
+description = "Memory-as-a-Service for AI agents, backed by your own object storage"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.142",
+    "uvicorn>=0.54",
+    "mem0ai>=2.2.1",
+    "lancedb>=0.39",
+    "boto3>=1.43",
+    "httpx[socks]>=0.28",  # socks5 proxy environments (all_proxy=socks5://) need socksio
+    "pydantic>=2.13",
+    "pyyaml>=6.0",
+    "mcp>=2.2",
+    "ollama>=0.6",
+    "typer>=0.12",
+    "pypdf>=4.0",
+    "openai>=1.0",        # consolidation refinement calls the gateway directly (OpenAI-compatible protocol)
+    "rich>=13.0",         # CLI tables/terminal output
+    "numpy>=1.26",        # lancedb_s3 vector handling
+    "pyarrow>=14.0",      # lancedb_s3 table schema
+]
+
+[project.optional-dependencies]
+# Alternative A: local ONNX embedding (in-process inference, no Ollama needed); not bundled in the portable runtime package (onnxruntime size)
+fastembed = ["fastembed>=0.9"]
+
+[project.scripts]
+agentstore = "agentstore_cli.main:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agentstore", "agentstore_cli"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"api_server.py" = "api_server.py"
+"mcp_server.py" = "mcp_server.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "unit: pure unit tests (external deps fully mocked)",
+    "integration: component integration tests (real service stack + embedded backends)",
+    "e2e: end-to-end (needs opencode/real env, skipped by default)",
+]
+
+[tool.ruff]
+line-length = 120
+exclude = ["repos", "refs", "dist", ".venv", ".test", "results", "node_modules", "plugins", "docs.bak", "docs.bak.bak"]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agentstore", "agentstore_cli"]
+
+[tool.ruff.lint.per-file-ignores]
+# E402: sys.path.insert bootstrap for wheel/dev dual mode
+"api_server.py" = ["E402", "E501"]       # E501: docstrings expanded by EN translation
+# E501: LLM prompt templates / docstrings / CLI help text expanded by EN translation
+"agentstore/episode.py" = ["E501"]
+"agentstore/rule.py" = ["E501"]
+"agentstore/consolidation_service.py" = ["E501"]
+"agentstore/migrate_service.py" = ["E501"]
+"agentstore/sync_service.py" = ["E501"]
+"agentstore/task.py" = ["E501"]
+"agentstore/memory_service.py" = ["E501"]
+"agentstore/llm_client.py" = ["E501"]
+"agentstore_cli/commands/consolidate.py" = ["E501"]
+"agentstore_cli/commands/doctor.py" = ["E501"]
+"agentstore_cli/commands/importer.py" = ["E501"]
+"agentstore_cli/commands/migrate.py" = ["E501"]
+"agentstore_cli/commands/service.py" = ["E501"]
+"agentstore_cli/commands/session.py" = ["E501"]
+"agentstore_cli/commands/setup.py" = ["E501"]
+"agentstore_cli/commands/uninstall.py" = ["E501"]
+"agentstore_cli/commands/docs_importer.py" = ["E501"]
+"agentstore_cli/daemon.py" = ["E501"]
+"agentstore_cli/main.py" = ["E501"]
+"agentstore_cli/client.py" = ["E501"]
+"mcp_server.py" = ["E501"]
+"scripts/vector-test.py" = ["E501"]
+"scripts/benchmark/ingest_parallel.py" = ["E501"]
+"scripts/benchmark/probe_gateway.py" = ["E501"]
+"scripts/benchmark/shim_server.py" = ["E501"]
+"scripts/eval/knowledge_eval/run_eval.py" = ["E501"]
+"scripts/eval/rule_eval/fetch_subset.py" = ["E501"]
+"scripts/eval/rule_eval/run_eval.py" = ["E501"]
+"scripts/test_mobilecloud_vectors.py" = ["E501"]
+"scripts/test_vector_bucket.py" = ["E501"]
+"tests/test_api.py" = ["E501"]
+"tests/test_cli.py" = ["E501"]
+"tests/test_consistency.py" = ["E501"]
+"tests/test_consolidation.py" = ["E501"]
+"tests/test_consolidation_multidevice.py" = ["E501"]
+"tests/test_dedup_guard.py" = ["E501"]
+"tests/test_doctor_opencode.py" = ["E501"]
+"tests/test_doctor_s3.py" = ["E501"]
+"tests/test_episode.py" = ["E501"]
+"tests/test_import.py" = ["E501"]
+"tests/test_knowledge_api.py" = ["E501"]
+"tests/test_lancedb_filter.py" = ["E501"]
+"tests/test_managed_cards.py" = ["E501"]
+"tests/test_mcp.py" = ["E501"]
+"tests/test_migrate.py" = ["E501"]
+"tests/test_optional_deps.py" = ["E501"]
+"tests/test_rule.py" = ["E501"]
+"tests/test_sync_bootstrap.py" = ["E501"]
+"tests/test_task.py" = ["E501"]
+"tests/test_uninstall.py" = ["E501"]
+"tests/test_vector_backends.py" = ["E501"]
+"tests/*" = ["E402"]         # tests intentionally set AGENTSTORE_CONFIG before import

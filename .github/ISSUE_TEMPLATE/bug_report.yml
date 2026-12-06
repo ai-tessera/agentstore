@@ -1,0 +1,62 @@
+name: 🐛 Bug Report
+description: Report a defect or unexpected behavior in AgentStore
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AgentStore version
+      description: Output of `agentstore version`
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - linux-x86_64
+        - darwin-arm64
+        - Other (explain in reproduce steps)
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage / vector backend
+      options:
+        - lancedb_s3 (default)
+        - mobilecloud (MobileCloud EOS vector bucket)
+        - s3_vectors (AWS)
+        - aliyun_oss_vectors (Aliyun)
+        - local (local testing)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduce steps
+      description: Minimal action sequence that reproduces it reliably
+      placeholder: |
+        1. agentstore start
+        2. agentstore mem add "..."
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should happen normally
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs & output
+      description: agentstore logs -n 50 / doctor output (please strip credentials and other sensitive info)
+      render: shell
+    validations:
+      required: false

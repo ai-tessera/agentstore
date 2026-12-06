@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Discussions
+    url: https://github.com/ai-tessera/agentstore/discussions
+    about: Usage questions and idea discussions (non-bug, non-feature — go here)
+  - name: 📖 User Manual
+    url: https://github.com/ai-tessera/agentstore/blob/main/docs/user/manual.md
+    about: Check the manual FAQ and acceptance cheatsheet first for common questions

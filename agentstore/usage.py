@@ -1,0 +1,559 @@
+"""Token usage accounting & budget enforcement for all AgentStore-originated LLM calls.
+
+Two capture paths funnel into one tracker:
+  1. consolidation_service._call_llm — direct OpenAI client, records resp.usage per pass (scope);
+  2. mem0 LLM traffic (add infer / batch tagging) — the mem0 instance's inner OpenAI client
+     `create()` is wrapped once at service init (instrument_mem0_llm); scope comes from a
+     contextvar so _suggest_tags is attributed separately from plain infer.
+
+Persistence: usage/state.json in the bucket, device-authoritative union merge + CAS (same
+pattern as consolidation/state.json) — a device's own day counters are written authoritatively
+by that device; multi-device totals are the sum across device keys. Flushed by a background
+task (60s, dirty-only) and on shutdown; in-memory counters keep the hot path S3-free.
+
+Budget: config.yaml top-level `budget.daily_token_limit` (0 = unlimited). When today's
+prompt+completion total reaches the limit, BudgetExceeded is raised at every chokepoint
+*before* the LLM call; each caller degrades gracefully (consolidation aborts the round with
+sessions left pending, tagging returns empty, add falls back to raw-session-only with
+memories_created=0). Embedding calls are NOT counted (different pricing, no chat tokens).
+"""
+
+import asyncio
+import contextvars
+import json
+import logging
+import threading
+import time
+from datetime import UTC, datetime
+
+logger = logging.getLogger(__name__)
+
+# Scope attribution for mem0-path calls: _suggest_tags sets "tags"; everything else
+# flowing through the mem0 LLM (add infer, future mem0-internal calls) lands in "mem0_infer".
+current_scope: contextvars.ContextVar[str] = contextvars.ContextVar("agentstore_usage_scope", default="mem0_infer")
+
+USAGE_KEY = "usage/state.json"
+_RETENTION_DAYS = 31
+_FLUSH_INTERVAL = 60.0
+
+
+class BudgetExceeded(Exception):
+    """Raised at LLM chokepoints when the daily token budget is reached (pre-call)."""
+
+
+def _load_device_id() -> str:
+    """Device identity: shared canonical loader (see agentstore.device_id)."""
+    from .device_id import load_device_id
+
+    return load_device_id()
+
+
+def _today() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+_S3_OPS = ["put", "get", "del", "list", "head", "copy"]
+
+# Scope attributed to the usage file's own flush I/O (usage/ prefix in
+# S3FileStorage._s3_scope). Excluded from the flush dirty gate so self-metering
+# never triggers another flush (self-excited loop); the ops still piggyback on
+# real flushes and stay visible in by_scope.
+_SELF_SCOPE = "usage"
+
+_lancedb_metrics_registered = False
+
+
+def register_lancedb_metrics() -> bool:
+    """Install the LanceDB native metrics recorder process-wide (idempotent).
+
+    MUST run before any lancedb.connect()/open_table(): a recorder installed after
+    store creation observes nothing (verified on lancedb 0.41.0). Returns True when
+    the recorder is installed (by this or an earlier call); False when the runtime
+    lacks the metrics API (vectors scope stays empty, accounting degrades, never breaks).
+    """
+    global _lancedb_metrics_registered
+    if _lancedb_metrics_registered:
+        return True
+    try:
+        from lancedb._lancedb import register_lancedb_metrics_recorder
+
+        register_lancedb_metrics_recorder()
+        _lancedb_metrics_registered = True
+    except Exception as e:
+        logger.debug(f"lancedb metrics recorder unavailable (vectors S3 metrics disabled): {e}")
+    return _lancedb_metrics_registered
+
+
+# Module-level S3 recorder shared with components that cannot receive the tracker via
+# construction (the vector-store mirror is built by mem0's factory, so its boto3 delta
+# downloads would otherwise bypass accounting -- V6 follow-up, 2026-12-05). Set by the
+# API lifespan alongside S3Metrics creation; a None recorder makes record_s3 a no-op,
+# which is the correct degraded behavior for one-shot CLI processes.
+_s3_recorder: "S3Metrics | None" = None
+
+
+def set_s3_recorder(metrics: "S3Metrics | None") -> None:
+    global _s3_recorder
+    _s3_recorder = metrics
+
+
+def record_s3(op: str, bytes_count: int = 0, scope: str = "vectors") -> None:
+    """Hot-path safe no-op-unless-wired recorder for out-of-band S3 traffic."""
+    m = _s3_recorder
+    if m is not None:
+        m.record(op, bytes_count, scope=scope)
+
+
+class S3Metrics:
+    """In-memory S3-operation counters + periodic LanceDB native metric sampling.
+
+    Hot-path safe: record() does lock + dict increment only (no I/O). LanceDB metrics
+    are sampled at flush cadence (60s) via snapshot_lancedb_metrics() and merged as
+    scope="vectors". Persisted into usage/state.json under the "s3" sub-key alongside
+    LLM token data (same device-authoritative merge pattern).
+    """
+
+    def __init__(self, device_id: str):
+        self._device_id = device_id
+        self._lock = threading.Lock()
+        self._pending: dict[str, dict] = {}
+        self._lancedb_last: dict[tuple[str, str], float] = {}
+
+    def _register_lancedb(self):
+        # Delegates to the module-level idempotent guard; late registration (after
+        # store creation) records nothing, so the real wiring is in the API lifespan.
+        register_lancedb_metrics()
+
+    def record(self, op: str, bytes_count: int = 0, scope: str = "memory"):
+        if op not in _S3_OPS:
+            return
+        day = _today()
+        c = int(bytes_count or 0)
+        with self._lock:
+            day_data = self._pending.setdefault(day, {})
+            bo = day_data.setdefault("by_op", {})
+            od = bo.setdefault(op, {"count": 0, "bytes": 0})
+            od["count"] += 1
+            od["bytes"] += c
+            bs = day_data.setdefault("by_scope", {})
+            sd = bs.setdefault(scope, {})
+            so = sd.setdefault(op, {"count": 0, "bytes": 0})
+            so["count"] += 1
+            so["bytes"] += c
+
+    def sample_lancedb(self):
+        self._register_lancedb()
+        try:
+            from lancedb._lancedb import snapshot_lancedb_metrics
+
+            points = snapshot_lancedb_metrics()
+        except Exception:
+            return
+        cur: dict[tuple[str, str], float] = {}
+        for p in points:
+            # Store-kind attribute: `base` on lancedb >=0.41 (e.g. {'operation','base':'s3'}),
+            # `scheme` on older builds - accept both, s3-only either way.
+            scheme = p.attributes.get("scheme") or p.attributes.get("base") or ""
+            if scheme != "s3":
+                continue
+            op = p.attributes.get("operation", "unknown")
+            cur[(p.name, op)] = p.value or 0
+        with self._lock:
+            prev = self._lancedb_last
+            for (name, op), val in cur.items():
+                delta = max(0, int(val - prev.get((name, op), 0)))
+                if delta <= 0:
+                    continue
+                day = _today()
+                day_data = self._pending.setdefault(day, {})
+                bo = day_data.setdefault("by_op", {})
+                bs = day_data.setdefault("by_scope", {})
+                vs = bs.setdefault("vectors", {})
+                if name == "lance_object_store_requests_total":
+                    for target in (bo, vs):
+                        od2 = target.setdefault(op, {"count": 0, "bytes": 0})
+                        od2["count"] += delta
+                elif name == "lance_object_store_request_bytes_total":
+                    for target in (bo, vs):
+                        od2 = target.setdefault(op, {"count": 0, "bytes": 0})
+                        od2["bytes"] += delta
+            self._lancedb_last = cur
+
+    def swap_pending(self) -> dict:
+        with self._lock:
+            pending, self._pending = self._pending, {}
+            return pending
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {d: v for d, v in self._pending.items()}
+
+    def re_queue(self, pending: dict):
+        with self._lock:
+            for day, data in pending.items():
+                tgt = self._pending.setdefault(day, {})
+                bo = data.get("by_op", {})
+                for op, c in bo.items():
+                    sc = tgt.setdefault("by_op", {}).setdefault(op, {"count": 0, "bytes": 0})
+                    sc["count"] += c.get("count", 0)
+                    sc["bytes"] += c.get("bytes", 0)
+                bs = data.get("by_scope", {})
+                for scope, ops in bs.items():
+                    sd = tgt.setdefault("by_scope", {}).setdefault(scope, {})
+                    for op, c in ops.items():
+                        so = sd.setdefault(op, {"count": 0, "bytes": 0})
+                        so["count"] += c.get("count", 0)
+                        so["bytes"] += c.get("bytes", 0)
+
+    @staticmethod
+    def merge(pending: dict, remote: dict, device_id: str) -> dict:
+        merged = {k: v for k, v in remote.items()} if remote else {}
+        for day, data in pending.items():
+            dev = merged.setdefault(day, {}).setdefault(device_id, {})
+            bo = data.get("by_op", {})
+            for op, c in bo.items():
+                sc = dev.setdefault("by_op", {}).setdefault(op, {"count": 0, "bytes": 0})
+                sc["count"] += c.get("count", 0)
+                sc["bytes"] += c.get("bytes", 0)
+            bs = data.get("by_scope", {})
+            for scope, ops in bs.items():
+                sd = dev.setdefault("by_scope", {}).setdefault(scope, {})
+                for op, c in ops.items():
+                    so = sd.setdefault(op, {"count": 0, "bytes": 0})
+                    so["count"] += c.get("count", 0)
+                    so["bytes"] += c.get("bytes", 0)
+        return merged
+
+    @staticmethod
+    def summary(s3_data: dict, day: str, device_ids: set) -> dict | None:
+        if not s3_data:
+            return None
+        day_data = s3_data.get(day, {})
+        by_op: dict[str, dict] = {op: {"count": 0, "bytes": 0} for op in _S3_OPS}
+        by_scope: dict = {}
+        for dev in device_ids:
+            dev_s3 = day_data.get(dev, {})
+            for op, c in dev_s3.get("by_op", {}).items():
+                if op in by_op:
+                    by_op[op]["count"] += c.get("count", 0)
+                    by_op[op]["bytes"] += c.get("bytes", 0)
+            for scope, ops in dev_s3.get("by_scope", {}).items():
+                sc = by_scope.setdefault(scope, {"count": 0, "bytes": 0, "ops": {}})
+                for op, c in ops.items():
+                    so = sc["ops"].setdefault(op, {"count": 0, "bytes": 0})
+                    so["count"] += c.get("count", 0)
+                    so["bytes"] += c.get("bytes", 0)
+                sc["count"] = sum(v.get("count", 0) for v in sc["ops"].values())
+                sc["bytes"] = sum(v.get("bytes", 0) for v in sc["ops"].values())
+        return {
+            "total_ops": sum(v["count"] for v in by_op.values()),
+            "total_bytes": sum(v["bytes"] for v in by_op.values()),
+            "by_op": by_op,
+            "by_scope": by_scope,
+        }
+
+
+class UsageService:
+    """Central token-usage tracker + budget gate. storage=None degrades to memory-only
+    (unit tests, scripts); limit=0 means unlimited."""
+
+    def __init__(
+        self,
+        storage=None,
+        daily_limit: int = 0,
+        device_id: str | None = None,
+        s3_metrics: S3Metrics | None = None,
+    ):
+        self._storage = storage
+        self._limit = int(daily_limit or 0)
+        self._device_id = device_id or _load_device_id()
+        self._s3 = s3_metrics
+        self._lock = asyncio.Lock()
+        self._days: dict[str, dict] = {}
+        self._s3_remote: dict = {}
+        self._pending: dict[str, dict] = {}
+        self._flush_task: asyncio.Task | None = None
+        self._started = False
+
+    # ------------------------------------------------------------------
+    # Recording & budget gate
+    # ------------------------------------------------------------------
+
+    def record(self, scope: str, prompt_tokens: int, completion_tokens: int):
+        """Accumulate one LLM call's usage (hot path: in-memory only; flush is background)."""
+        if not prompt_tokens and not completion_tokens:
+            return
+        scope = scope or "unknown"
+        day = _today()
+        bucket = self._pending
+        day_dev = bucket.setdefault(day, {})
+        sc = day_dev.setdefault(scope, {"prompt": 0, "completion": 0})
+        sc["prompt"] += int(prompt_tokens or 0)
+        sc["completion"] += int(completion_tokens or 0)
+
+    def _merged_today(self) -> dict:
+        """Today across all devices + this device's pending delta: {scope: {prompt, completion}}."""
+        day = _today()
+        merged: dict[str, dict] = {}
+        # Remote view includes our own device key (last flushed state — device-authoritative,
+        # only we write it) plus the unflushed pending delta on top: no double counting.
+        day_entry = self._days.get(day, {}).get("devices", {})
+        for dev, scopes in day_entry.items():
+            for scope, c in scopes.items():
+                sc = merged.setdefault(scope, {"prompt": 0, "completion": 0})
+                sc["prompt"] += c.get("prompt", 0)
+                sc["completion"] += c.get("completion", 0)
+        for scope, c in self._pending.get(day, {}).items():
+            sc = merged.setdefault(scope, {"prompt": 0, "completion": 0})
+            sc["prompt"] += c.get("prompt", 0)
+            sc["completion"] += c.get("completion", 0)
+        return merged
+
+    def today_total(self) -> int:
+        return sum(c["prompt"] + c["completion"] for c in self._merged_today().values())
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    def exceeded(self) -> bool:
+        return self._limit > 0 and self.today_total() >= self._limit
+
+    def guard(self):
+        """Budget gate placed before every LLM call. Raises BudgetExceeded when over limit."""
+        if self.exceeded():
+            raise BudgetExceeded(
+                f"daily token budget reached ({self.today_total()}/{self._limit}); "
+                "new LLM calls are blocked until UTC midnight or budget.daily_token_limit is raised"
+            )
+
+    # ------------------------------------------------------------------
+    # Persistence (device-authoritative union merge + CAS, mirrors consolidation state)
+    # ------------------------------------------------------------------
+
+    async def load(self):
+        if not self._storage:
+            return
+        try:
+            async with self._storage.open(USAGE_KEY) as f:
+                data = json.loads(f.read().decode("utf-8"))
+            self._days = data.get("days", {})
+            self._s3_remote = data.get("s3", {})
+            if self._s3:
+                self._s3._lancedb_last = {}
+        except (FileNotFoundError, json.JSONDecodeError):
+            self._days = {}
+        except Exception as e:
+            logger.warning(f"usage state load failed (starting empty): {e}")
+            self._days = {}
+
+    async def flush(self):
+        """Write pending counters to the bucket (CAS merge, 3 retries; device-authoritative)."""
+        if self._s3:
+            self._s3.sample_lancedb()
+        s3_pending = self._s3.swap_pending() if self._s3 else {}
+        # Self-scope ops never trigger a flush: this flush's own read_with_etag/put_if_match
+        # are recorded as scope "usage" by S3FileStorage, so counting them dirty makes every
+        # flush schedule the next one forever (measured +2 ops/60s at idle). Self-ops still
+        # merge whenever a real flush happens. The re_queue below is load-bearing: this
+        # early-return is now reachable with a non-empty s3_pending, dropping it would
+        # silently lose those counters.
+        has_s3 = any(scope != _SELF_SCOPE for day in s3_pending.values() for scope in day.get("by_scope", {}))
+        if not has_s3 and not self._pending:
+            if self._s3 and s3_pending:
+                self._s3.re_queue(s3_pending)
+            return
+        if not self._storage:
+            if self._s3:
+                self._s3.re_queue(s3_pending)
+            return
+        async with self._lock:
+            has_tokens = bool(self._pending)
+            if has_tokens:
+                pending, self._pending = self._pending, {}
+            else:
+                pending = {}
+        if not pending and not has_s3:
+            if self._s3:
+                self._s3.re_queue(s3_pending)
+            return
+        try:
+            await self._flush_merged(pending, s3_pending)
+        except asyncio.CancelledError:
+            # stop() cancels the flush loop; a flush already past the swaps would drop this
+            # batch (CancelledError is BaseException and passes the generic handler below).
+            # Re-queue so stop()'s final flush can still persist it.
+            await self._re_queue(pending, s3_pending)
+            raise
+        except Exception as e:
+            await self._re_queue(pending, s3_pending)
+            logger.warning(f"usage flush failed (re-queued): {e}")
+
+    async def _re_queue(self, pending: dict, s3_pending: dict):
+        """Return a swapped-out batch to the in-memory counters (flush failure/cancel path)."""
+        async with self._lock:
+            for day, scopes in pending.items():
+                tgt = self._pending.setdefault(day, {})
+                for scope, c in scopes.items():
+                    sc = tgt.setdefault(scope, {"prompt": 0, "completion": 0})
+                    sc["prompt"] += c["prompt"]
+                    sc["completion"] += c["completion"]
+        if self._s3 and s3_pending:
+            self._s3.re_queue(s3_pending)
+
+    async def _flush_merged(self, pending: dict, s3_pending: dict | None = None):
+        cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _RETENTION_DAYS * 86400))
+        for _ in range(3):
+            try:
+                content, etag = await self._storage.read_with_etag(USAGE_KEY)
+                remote = json.loads(content)
+            except (FileNotFoundError, json.JSONDecodeError):
+                remote, etag = {"days": {}}, None
+            days = remote.get("days", {})
+            for day, scopes in pending.items():
+                dev_scopes = days.setdefault(day, {}).setdefault("devices", {}).setdefault(self._device_id, {})
+                for scope, c in scopes.items():
+                    sc = dev_scopes.setdefault(scope, {"prompt": 0, "completion": 0})
+                    sc["prompt"] += c["prompt"]
+                    sc["completion"] += c["completion"]
+            days = {d: v for d, v in days.items() if d >= cutoff}
+            body_data = {"days": days}
+            if s3_pending:
+                remote_s3 = remote.get("s3", {})
+                merged_s3 = S3Metrics.merge(s3_pending, remote_s3, self._device_id)
+                merged_s3 = {d: v for d, v in merged_s3.items() if d >= cutoff}
+                body_data["s3"] = merged_s3
+            body = json.dumps(body_data, ensure_ascii=False, indent=2)
+            if etag is None:
+                if await self._storage.put_if_absent(USAGE_KEY, body):
+                    self._days = days
+                    self._s3_remote = body_data.get("s3", {})
+                    return
+                continue
+            ok, _ = await self._storage.put_if_match(USAGE_KEY, body, etag)
+            if ok:
+                self._days = days
+                self._s3_remote = body_data.get("s3", {})
+                return
+        raise RuntimeError("usage state merge write: 3 consecutive CAS collisions")
+
+    async def start(self):
+        if self._started:
+            return
+        await self.load()
+        self._started = True
+        if self._storage:
+            self._flush_task = asyncio.create_task(self._flush_loop())
+
+    async def stop(self):
+        if self._flush_task:
+            self._flush_task.cancel()
+            try:
+                await self._flush_task
+            except asyncio.CancelledError:
+                pass
+            self._flush_task = None
+        await self.flush()
+        self._started = False
+
+    async def _flush_loop(self):
+        while True:
+            await asyncio.sleep(_FLUSH_INTERVAL)
+            await self.flush()
+
+    # ------------------------------------------------------------------
+    # Read surface (REST / CLI)
+    # ------------------------------------------------------------------
+
+    def summary(self, days: int = 7) -> dict:
+        today = _today()
+        by_scope = self._merged_today()
+        total_prompt = sum(c["prompt"] for c in by_scope.values())
+        total_completion = sum(c["completion"] for c in by_scope.values())
+        history = []
+        for day in sorted(self._days.keys(), reverse=True)[:days]:
+            if day == today:
+                continue  # today is reported from the merged view (remote + pending) below
+            devs = self._days[day].get("devices", {})
+            p = sum(c.get("prompt", 0) for scopes in devs.values() for c in scopes.values())
+            c_ = sum(c.get("completion", 0) for scopes in devs.values() for c in scopes.values())
+            history.append({"date": day, "prompt": p, "completion": c_, "total": p + c_})
+        history.insert(
+            0,
+            {
+                "date": today,
+                "prompt": total_prompt,
+                "completion": total_completion,
+                "total": total_prompt + total_completion,
+            },
+        )
+        result = {
+            "today": today,
+            "limit": self._limit,
+            "exceeded": self.exceeded(),
+            "totals": {
+                "prompt": total_prompt,
+                "completion": total_completion,
+                "total": total_prompt + total_completion,
+            },
+            "by_scope": {k: {**v, "total": v["prompt"] + v["completion"]} for k, v in by_scope.items()},
+            "days": history,
+        }
+        if self._s3:
+            pending = self._s3.snapshot()
+            merged = S3Metrics.merge(pending, self._s3_remote, self._device_id) if pending else self._s3_remote
+            device_ids = set(merged.get(today, {}).keys()) | {self._device_id}
+            s3_data = S3Metrics.summary(merged, today, device_ids)
+            if s3_data:
+                result["s3"] = s3_data
+                # Daily history parallel to the token "days" array: today (merged live
+                # view incl. pending) first, then up to `days` past days newest-first
+                # from the merged remote state
+                all_device_ids = {dev for day_data in merged.values() for dev in day_data} | {self._device_id}
+                s3_days = [{"date": today, **s3_data}]
+                for day in sorted(merged.keys(), reverse=True)[:days]:
+                    if day == today:
+                        continue
+                    day_summary = S3Metrics.summary(merged, day, all_device_ids)
+                    if day_summary is not None:
+                        s3_days.append({"date": day, **day_summary})
+                result["s3_days"] = s3_days
+        return result
+
+
+# ----------------------------------------------------------------------
+# mem0 LLM instrumentation (record + budget gate in one wrap)
+# ----------------------------------------------------------------------
+
+
+def instrument_mem0_llm(mem0_llm, tracker: UsageService) -> bool:
+    """Wrap the mem0 LLM's inner OpenAI client so every mem0-originated chat call is
+    budget-gated (pre-call) and usage-recorded (post-call). Scope comes from the
+    `current_scope` contextvar ("tags" for _suggest_tags, "mem0_infer" otherwise).
+
+    Returns False (no-op) for non-OpenAI-shaped providers — accounting degrades, never breaks.
+    """
+    try:
+        completions = mem0_llm.client.chat.completions
+        orig_create = completions.create
+        if getattr(completions, "_agentstore_wrapped", False):
+            return True
+    except AttributeError:
+        logger.warning("mem0 LLM has no openai-shaped client; token accounting for mem0 path disabled")
+        return False
+
+    def wrapped(*args, **kwargs):
+        tracker.guard()
+        resp = orig_create(*args, **kwargs)
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            tracker.record(
+                current_scope.get(),
+                getattr(usage, "prompt_tokens", 0) or 0,
+                getattr(usage, "completion_tokens", 0) or 0,
+            )
+        return resp
+
+    completions.create = wrapped
+    completions._agentstore_wrapped = True
+    return True

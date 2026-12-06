@@ -1,0 +1,26 @@
+name: ✨ Feature Request
+description: Suggest a new feature or improvement
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Use case & pain point
+      description: What task were you doing when you hit friction (describe the scenario, not the solution)
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired solution
+      description: What behavior / interface do you expect
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Why existing features fall short (optional)
+    validations:
+      required: false

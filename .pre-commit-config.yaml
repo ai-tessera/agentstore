@@ -1,0 +1,51 @@
+# pre-commit hooks (all local mode — zero downloads, intranet-friendly; `pre-commit install` once)
+# Install: pip install pre-commit (or uv tool install pre-commit) && pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff lint (Python)
+        entry: .venv/bin/ruff check
+        language: system
+        types: [python]
+        pass_filenames: true
+      - id: ruff-format
+        name: ruff format (Python)
+        entry: .venv/bin/ruff format
+        language: system
+        types: [python]
+        pass_filenames: true
+      - id: prettier
+        name: prettier (TS/JSON/MD)
+        entry: npx --prefix plugins/opencode prettier --write
+        language: system
+        files: \.(ts|json|md)$
+        pass_filenames: true
+      - id: shellcheck
+        name: shellcheck (Shell)
+        entry: sh -c 'exec "$HOME/.local/bin/shellcheck" -S warning "$@"' --
+        language: system
+        types: [shell]
+        pass_filenames: true
+      - id: english-only
+        name: "English-only source (no non-ASCII characters)"
+        entry: scripts/check_english_only.sh --baseline
+        language: system
+        pass_filenames: false
+      - id: gitleaks
+        name: gitleaks (secret scan)
+        entry: sh -c 'if command -v gitleaks >/dev/null; then gitleaks protect --staged --no-banner; else echo "⚠️ gitleaks not installed, skipping (recommended)"; fi'
+        language: system
+        pass_filenames: false
+      - id: commit-msg-check
+        name: "commit convention (type(scope): description, scope required)"
+        entry: scripts/check_commit_msg.sh
+        language: system
+        stages: [commit-msg]
+        pass_filenames: true
+      - id: test-pre-push
+        name: "full-stack unit tests (pre-push gate)"
+        entry: make test
+        language: system
+        stages: [pre-push]
+        pass_filenames: false

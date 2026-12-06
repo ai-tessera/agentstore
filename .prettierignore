@@ -1,0 +1,14 @@
+# prettier exclusions (large dirs / third-party / artifacts / lockfiles)
+node_modules
+repos
+refs
+dist
+.venv
+.test
+results
+.pytest_cache
+package-lock.json
+*.min.js
+
+# working files with long CJK table rows (commit friction, no reader value)
+pland.md

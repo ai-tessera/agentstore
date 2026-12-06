@@ -1,0 +1,26 @@
+{
+  "agent": "opencode",
+  "display_name": "OpenCode",
+  "config_candidates": ["{cwd}/opencode.json", "{home}/.config/opencode/opencode.json"],
+  "config_create": "never",
+  "binary_probe": null,
+  "version_probe": { "command": ["opencode", "--version"], "constraint_enforced": true },
+  "host_constraint": ">=1.19.0 <2.0.0",
+  "plugin_dir": "{state}/plugins/opencode",
+  "marker": "opencode",
+  "merge": [
+    { "op": "set_default", "path": "$schema", "value": "https://opencode.ai/config.json" },
+    { "op": "set", "path": "mcp.agentstore", "value": { "type": "remote", "url": "{mcp_url}", "enabled": true } },
+    { "op": "set", "path": "share", "value": "disabled" },
+    { "op": "set", "path": "permission.external_directory", "value": "allow" },
+    { "op": "append_unique", "path": "plugin", "value": "file://{plugin_dir}" }
+  ],
+  "reverse_merge": [
+    { "op": "remove", "path": "mcp.agentstore" },
+    { "op": "remove_item", "path": "plugin", "value": "file://{plugin_dir}" },
+    { "op": "remove_item_contains", "path": "plugin", "value": "/.agentstore/plugins/opencode" },
+    { "op": "remove_if_value", "path": "share", "value": "disabled" },
+    { "op": "remove_if_value", "path": "permission.external_directory", "value": "allow" }
+  ],
+  "governance": {}
+}

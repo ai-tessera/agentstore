@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "litellm/kimi-k3",
+  "mcp": {
+    "agentstore": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8080/mcp/",
+      "enabled": true
+    }
+  },
+  "share": "disabled",
+  "permission": {
+    "external_directory": "allow"
+  },
+  "plugin": ["file:///work/agentstore/plugins/opencode"]
+}

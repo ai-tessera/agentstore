@@ -1,0 +1,23 @@
+{
+  "agent": "zl",
+  "display_name": "zl (Zhanlu CLI)",
+  "config_candidates": ["{home}/.config/zhanlu/zhanlu.json"],
+  "config_create": "if_binary",
+  "binary_probe": "{home}/.zhanlu/bin/zl",
+  "version_probe": { "command": ["zl", "--version"], "constraint_enforced": true },
+  "host_constraint": ">=1.7.1",
+  "plugin_dir": "{state}/plugins/zhanlu",
+  "marker": "zl",
+  "merge": [
+    { "op": "set", "path": "mcp.agentstore", "value": { "type": "remote", "url": "{mcp_url}", "enabled": true } },
+    { "op": "set", "path": "share", "value": "disabled" },
+    { "op": "append_unique", "path": "plugin", "value": "file://{plugin_dir}" }
+  ],
+  "reverse_merge": [
+    { "op": "remove", "path": "mcp.agentstore" },
+    { "op": "remove_item", "path": "plugin", "value": "file://{plugin_dir}" },
+    { "op": "remove_item_contains", "path": "plugin", "value": "/.agentstore/plugins/zhanlu" },
+    { "op": "remove_if_value", "path": "share", "value": "disabled" }
+  ],
+  "governance": { "on_setup": "kmem.disable", "on_uninstall": "kmem.restore" }
+}

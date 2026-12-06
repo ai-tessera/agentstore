@@ -1,0 +1,107 @@
+name: release
+
+# Triggered by tag v*: dual-platform portable runtime packages + wheel -> GitHub Release
+# (linux: real build+verify; darwin: cross-assembly on ubuntu, no execution verification --
+# this org has no macOS ARM runner entitlement; restore runs-on: macos-14 + --verify when available)
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: oven-sh/setup-bun@v2 # bundle plugin production node_modules (else installer needs bun/npm at install time)
+      - name: fastembed model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentstore-fastembed
+          key: fastembed-e5-large-v1
+      - name: Warm up fastembed model (needed by pytest in the verify stage)
+        env:
+          HF_HUB_OFFLINE: "0"
+          # must match tests/conftest.py (pytest runs with HF_HUB_OFFLINE=1): the model
+          # files must land in the cached dir, not fastembed's default ~/.cache/fastembed;
+          # pin python 3.11 (fastembed has no wheels for the newest python uv may pick)
+          FASTEMBED_CACHE_PATH: ~/.cache/agentstore-fastembed
+        run: |
+          uv venv --python 3.11
+          uv pip install fastembed --quiet
+          .venv/bin/python -c "from fastembed import TextEmbedding; TextEmbedding('intfloat/multilingual-e5-large')" || true
+      - name: Build + verify linux-x86_64 portable runtime package
+        run: ./scripts/build_runtime.sh --platforms linux-x86_64 --verify --mirror https://pypi.org/simple
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentstore-linux-x86_64
+          path: dist/agentstore-*-linux-x86_64.tar.xz
+
+  build-mac:
+    # Cross-assembled on ubuntu: this org has no macOS ARM runner entitlement
+    # (job fails to start: "The configuration 'macos-14-arm64-us-default' is not supported").
+    # No execution verification; restore runs-on: macos-14 + --verify when a runner is available.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: oven-sh/setup-bun@v2 # bundle plugin production node_modules (else installer needs bun/npm at install time)
+      - name: Build darwin-arm64 portable runtime package (cross-assembly, no local execution verification)
+        run: ./scripts/build_runtime.sh --platforms darwin-arm64 --mirror https://pypi.org/simple
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentstore-darwin-arm64
+          path: dist/agentstore-*-darwin-arm64.tar.xz
+
+  build-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: fastembed model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentstore-fastembed
+          key: fastembed-e5-large-v1
+      - name: Warm up fastembed model (needed by the service-start smoke test)
+        env:
+          HF_HUB_OFFLINE: "0"
+          # same cache contract as the runtime jobs: tests/conftest.py sets
+          # HF_HUB_OFFLINE=1, so files must land here; pin python 3.11 for wheels
+          FASTEMBED_CACHE_PATH: ~/.cache/agentstore-fastembed
+        run: |
+          uv venv --python 3.11
+          uv pip install fastembed --quiet
+          .venv/bin/python -c "from fastembed import TextEmbedding; TextEmbedding('intfloat/multilingual-e5-large')" || true
+      - name: Build wheel + smoke
+        run: ./scripts/build_release.sh --smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentstore-wheel
+          path: dist/agentstore-*.whl
+
+  release:
+    needs: [build-linux, build-mac, build-wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+      - name: Assemble artifacts + SHA256SUMS
+        run: |
+          mkdir -p release
+          cp agentstore-*/*.tar.xz agentstore-*/*.whl release/ 2>/dev/null || true
+          cd release && sha256sum * > SHA256SUMS && ls -lh
+      - name: Final version-consistency check
+        run: scripts/check_version.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+          body: |
+            See [CHANGELOG.md](CHANGELOG.md) for changes.
+            - `agentstore-*-linux-x86_64.tar.xz`: portable runtime (zero Python dependency)
+            - `agentstore-*-darwin-arm64.tar.xz`: macOS Apple Silicon portable runtime
+            - `agentstore-*.whl`: pip track (needs Python 3.11+; fastembed alternative needs `pip install 'agentstore[fastembed]'`)

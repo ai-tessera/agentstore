@@ -1,0 +1,10 @@
+AgentStore
+Copyright 2026 yanghonggang
+
+This project is licensed under the Apache License, Version 2.0; see the
+LICENSE file.
+
+This product includes code forked from mem0 (https://github.com/mem0ai/mem0),
+specifically the OpenCode plugin in plugins/opencode/, which remains licensed
+under the Apache License, Version 2.0 (see plugins/opencode/LICENSE).
+Modifications to those files are marked in the file headers.
