@@ -254,6 +254,16 @@ class AgentStoreConfig:
             provider_config.setdefault("access_key", storage_s3.get("access_key"))
             provider_config.setdefault("secret_key", storage_s3.get("secret_key"))
 
+        # history.db governance (decision 2026-12-17): mem0 defaults history_db_path to
+        # ~/.mem0/history.db -- the system's only local persistent state, invisible to
+        # agentstore's own tooling. Relocate it under the agentstore state dir so the
+        # exception is governed in one place (doctor/cleanup visibility, removed on
+        # uninstall). Data class unchanged: per-node volatile audit (history) +
+        # distillation context (messages); loss tolerated by design -- no backup, no
+        # merge, no restore. mem0's SQLiteManager does not create parent dirs.
+        history_db_path = Path.home() / ".agentstore" / "history.db"
+        history_db_path.parent.mkdir(parents=True, exist_ok=True)
+
         return {
             "llm": self.llm,
             "embedder": self.embedder,
@@ -261,6 +271,7 @@ class AgentStoreConfig:
                 "provider": provider,
                 "config": provider_config,
             },
+            "history_db_path": str(history_db_path),
             "version": "v1.1",
         }
 
