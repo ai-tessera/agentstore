@@ -67,7 +67,7 @@ scripts/benchmark/run_all.sh 2
 scripts/benchmark/run_locomo.sh 1
 scripts/benchmark/run_longmemeval.sh 2
 scripts/benchmark/shim_server.py 7
-scripts/build_runtime.sh 20
+scripts/build_runtime.sh 29
 scripts/check_commit_msg.sh 7
 scripts/check_version.sh 2
 scripts/eval/knowledge_eval/run_eval.py 5

@@ -122,6 +122,18 @@ for entry in "${PLATFORMS[@]}"; do
     "${WHEEL}[fastembed]" \
     modelscope
 
+  # Post-install guard: mem0's lemmatize_for_bm25 (memory_service.py:1246) lazily imports
+  # spaCy for BM25 token normalization and degrades gracefully to raw text when spacy is
+  # absent. AgentStore has no functional dependency on spacy or en_core_web_sm; including
+  # them adds ~80 MB (spacy ~20 MB + en_core_web_sm model ~12 MB + transitive deps) with
+  # zero gain. Warn if a transitive dep pulled them in so the maintainer can investigate
+  # (e.g. future mem0ai version adding spacy as a core dep or [nlp] extra).
+  if [ -d "${STAGE}/${PKG}/runtime/lib/spacy" ]; then
+    echo "⚠️  spacy detected in runtime deps (source: likely a transitive dep update)"
+    echo "   agentstore does not use spacy; BM25 lemmatization degrades gracefully without it"
+    echo "   consider pinning or adding a constraint to exclude spacy from the runtime bundle"
+  fi
+
   # 4. Clean up bytecode caches
   find "${STAGE}/${PKG}/runtime" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
   find "${STAGE}/${PKG}/runtime" -name '*.pyc' -delete 2>/dev/null || true
