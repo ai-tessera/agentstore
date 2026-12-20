@@ -99,6 +99,10 @@ async def test_pool_listing_bypasses_cap_and_filters_uid(tmp_path, monkeypatch):
     assert fake.vector_store.calls == [(None, 1_000_000)]  # explicit uncapped call
     assert all(r["metadata"].get("session_id") is None or True for r in records)
     assert records[0]["id"].startswith("m")
+    # Enriched shape: _list_pool_records now carries memory/hash/created_at/updated_at
+    # at top level alongside id and metadata for downstream reuse (B: uncap dedup/get_all)
+    for key in ("memory", "hash", "created_at", "updated_at"):
+        assert key in records[0]
 
 
 @pytest.mark.asyncio
@@ -129,6 +133,41 @@ async def test_cascade_collects_beyond_cap(tmp_path, monkeypatch):
     assert "rule1" in fake.deleted  # by_ref row citing the victim session
     assert not any(d.startswith("f") for d in fake.deleted)  # other sessions untouched
     assert result["deleted_memories"] == 11
+
+
+@pytest.mark.asyncio
+async def test_session_episodes_truncation_warning(caplog):
+    """When pool >= list_top_k, get_session_episodes logs a truncation warning."""
+    from types import SimpleNamespace
+
+    svc = MemoryService.__new__(MemoryService)
+
+    async def _fake_count(uid):
+        return 50
+
+    svc._config = SimpleNamespace(list_top_k=5)
+    svc._resolve_user_id = lambda uid: (uid, uid)
+    svc._memory = SimpleNamespace(
+        get_all=lambda filters=None, top_k=None: {
+            "results": [
+                {"id": f"e{i}", "memory": "", "metadata": {"type": "episode", "goal": "x", "session_id": "s1"}}
+                for i in range(top_k)
+            ]
+        }
+    )
+    svc.count_episode_memories = _fake_count
+
+    episodes = await svc.get_session_episodes("default", "s1")
+    assert len(episodes) == 5
+    assert "may be incomplete" in caplog.text
+    assert "scan capped at 5" in caplog.text
+
+    svc._memory.get_all = lambda filters=None, top_k=None: {
+        "results": [{"id": "e1", "memory": "", "metadata": {"type": "episode", "goal": "x", "session_id": "s1"}}]
+    }
+    caplog.clear()
+    episodes = await svc.get_session_episodes("default", "s1")
+    assert "may be incomplete" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -732,9 +732,9 @@ class MemoryService:
 
     async def _dedup_exact_hash(self, uid: str) -> int:
         """Identical-text memories (same payload hash): keep earliest, delete rest; return deletion count"""
-        results = await asyncio.to_thread(self._memory.get_all, filters={"user_id": uid}, top_k=self._config.list_top_k)
+        results = await self._list_pool_records(uid)
         by_hash: dict[str, list] = {}
-        for r in results.get("results", []):
+        for r in results:
             h = r.get("hash") or (r.get("metadata") or {}).get("hash")
             if h:
                 by_hash.setdefault(h, []).append(r)
@@ -1061,9 +1061,9 @@ class MemoryService:
         is the latest memory.
         """
         uid, _ = self._resolve_user_id(user_id)
-        results = await asyncio.to_thread(self._memory.get_all, filters={"user_id": uid}, top_k=self._config.list_top_k)
+        results = await self._list_pool_records(uid)
         items = []
-        for r in results.get("results", []):
+        for r in results:
             items.append(
                 MemoryItem(
                     id=r.get("id", ""),
@@ -1316,9 +1316,18 @@ class MemoryService:
                     meta = dict(o.payload or {})
                     if meta.get("user_id", uid) != uid:
                         continue
-                    records.append({"id": o.id, "metadata": meta})
+                    records.append(
+                        {
+                            "id": o.id,
+                            "memory": meta.get("data", ""),
+                            "hash": meta.get("hash"),
+                            "created_at": meta.get("created_at"),
+                            "updated_at": meta.get("updated_at"),
+                            "metadata": meta,
+                        }
+                    )
             return records
-        results = await asyncio.to_thread(self._memory.get_all, filters={"user_id": uid}, top_k=self._config.list_top_k)
+        results = await asyncio.to_thread(self._memory.get_all, filters={"user_id": uid}, top_k=1_000_000)
         return results.get("results", [])
 
     async def delete_session(self, user_id: str, session_id: str) -> dict:
@@ -1736,8 +1745,9 @@ class MemoryService:
         """
         uid, _ = self._resolve_user_id(user_id)
         results = await asyncio.to_thread(self._memory.get_all, filters={"user_id": uid}, top_k=self._config.list_top_k)
+        results_list = results.get("results", [])
         episodes = []
-        for r in results.get("results", []):
+        for r in results_list:
             meta = r.get("metadata", {}) or {}
             if meta.get("type") == "episode" and meta.get("session_id") == session_id:
                 episodes.append(
@@ -1753,6 +1763,12 @@ class MemoryService:
                         "refs": meta.get("refs", []),
                     }
                 )
+        if len(results_list) >= self._config.list_top_k:
+            ep_total = await self.count_episode_memories(uid)
+            logger.warning(
+                f"Session {session_id[:8]} episode timeline may be incomplete: "
+                f"global episodes {ep_total}, scan capped at {self._config.list_top_k}"
+            )
         return sorted(episodes, key=lambda e: e.get("episode_index") or 0)
 
     # ------------------------------------------------------------------
