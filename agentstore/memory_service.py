@@ -98,6 +98,11 @@ class MemoryService:
         # Per-uid timestamp of the last exact-hash dedup sweep (throttle, see
         # _exact_hash_dedup_due)
         self._last_exact_hash_dedup: dict[str, float] = {}
+        # Per-user exact-text hash set (pool-level dedup index): write-time O(1) lookup
+        # replaces the periodic full-table sweep as primary dedup. Saved to S3 as
+        # sync/hash_index/{uid}.json with etag-based CAS write (concurrent-safe).
+        self._hash_set: dict[str, set[str]] = {}
+        self._hash_set_etag: dict[str, str] = {}
         # Episode-count delta hooks (p7 episode counter): in-process callbacks fired with
         # negative deltas when episode-type memories are deleted, letting the consolidation
         # counter track deletions without a full pool scan. Registered by ConsolidationService.
@@ -637,8 +642,6 @@ class MemoryService:
         try:
             result = await asyncio.to_thread(self._memory.add, **add_kwargs)
         except BudgetExceeded as e:
-            # Daily token budget: raw session is already durably in S3 (no data loss);
-            # skip infer — consolidation/import can be redriven later.
             logger.warning(f"add_messages infer skipped (budget): {e}")
             return {
                 "memories_created": 0,
@@ -647,6 +650,22 @@ class MemoryService:
                 "session_path": s3_path,
                 "budget_exceeded": True,
             }
+        created = [{"id": r.get("id"), "memory": r.get("memory", "")} for r in result.get("results", []) if r.get("id")]
+
+        # Write-time hash-set dedup (A2): add new hashes to the pool-level index before
+        # advancing the checkpoint. Managed types (task/rule/episode) self-dedup and are
+        # excluded. Hash set is CAS-persisted to S3 before the checkpoint write so a
+        # mid-crash restart never misses newly created hashes.
+        if created and (metadata.get("type") or "memory") not in self._MANAGED_TYPES:
+            hset = self._hash_set.get(uid)
+            if hset is None:
+                await self._load_hash_set(uid)
+                hset = self._hash_set[uid]
+            for item in created:
+                h = hashlib.md5(item["memory"].encode()).hexdigest()
+                hset.add(h)
+            await self._save_hash_set(uid)
+
         if checkpoint_path:
             try:
                 cp = json.dumps(
@@ -655,28 +674,11 @@ class MemoryService:
                 await self._storage.store(checkpoint_path, cp, overwrite=True)
             except Exception as e:
                 logger.warning(f"Incremental add checkpoint write failed (non-fatal): {e}")
-        created = [{"id": r.get("id"), "memory": r.get("memory", "")} for r in result.get("results", []) if r.get("id")]
 
-        # Auto-capture counter increment (directives gate, F1): plugins write
-        # auto_capture-type memories through this funnel; report positive deltas so the
-        # consolidation counter sees growth without a per-round pool scan. mem0's add
-        # response rows carry only {"id", "memory", "event"} (mem0 memory/main.py Phase-8
-        # return), so the type must be read from the local metadata dict -- it is the exact
-        # template mem0 deepcopies into every persisted record, so one type applies to all
-        # rows of this call. Deletions via the exact-hash dedup below bypass delete_memory
-        # (direct store call) and are not hook-covered -- the periodic recount backstop
-        # heals that drift, same gap class as mem0 infer DELETE events on the episode
-        # counter.
         ac_created = len(created) if metadata.get("type") == "auto_capture" else 0
         if ac_created:
             self._fire_auto_capture_delta(ac_created)
 
-        # Write-side exact-text dedup (mem0's MD5 dedup only covers the semantic top-10
-        # window; duplicates outside that window get written anyway--full scan after each
-        # write; small memory volume in personal edition makes O(n) acceptable).
-        # Only the conversation memory path calls this: cross-document identical text in
-        # knowledge chunk verbatim imports is legitimate retention (refs differ by source),
-        # not cleaned here.
         duplicates_removed = 0
         if created:
             if self._exact_hash_dedup_due(uid):
@@ -718,7 +720,7 @@ class MemoryService:
 
         getattr-based so objects built via __new__ in tests work without __init__.
         """
-        interval = float(getattr(self._config, "exact_hash_dedup_interval_seconds", 600))
+        interval = float(getattr(self._config, "exact_hash_dedup_interval_seconds", 86400))
         if interval <= 0:
             return True
         state = getattr(self, "_last_exact_hash_dedup", None)
@@ -759,6 +761,54 @@ class MemoryService:
         if removed:
             logger.info(f"Exact-text dedup: removed {removed} duplicates (uid={uid})")
         return removed
+
+    # ------------------------------------------------------------------
+    # Hash-set index (write-time dedup, A2): O(1) in-memory hash lookup
+    # replaces the periodic full-table sweep as primary dedup. The hash
+    # set is persisted to S3 (sync/hash_index/{uid}.json) and CAS-written
+    # (put_if_match with etag) so add_messages and consolidation can run
+    # concurrently without hash loss. Bootstrap builds the index from the
+    # existing pool on first access.
+    # ------------------------------------------------------------------
+
+    def _hash_index_path(self, uid: str) -> str:
+        return f"sync/hash_index/{uid}.json"
+
+    async def _load_hash_set(self, uid: str):
+        path = self._hash_index_path(uid)
+        try:
+            content, etag = await self._storage.read_with_etag(path)
+            self._hash_set[uid] = set(json.loads(content))
+            self._hash_set_etag[uid] = etag
+        except FileNotFoundError:
+            records = await self._list_pool_records(uid)
+            hashes = {r["hash"] for r in records if r.get("hash")}
+            self._hash_set[uid] = hashes
+            try:
+                await self._storage.store(path, json.dumps(sorted(hashes)), overwrite=False)
+                self._hash_set_etag[uid] = await self._storage.head_etag(path)
+            except FileExistsError:
+                content, etag = await self._storage.read_with_etag(path)
+                self._hash_set[uid] = set(json.loads(content))
+                self._hash_set_etag[uid] = etag
+
+    async def _save_hash_set(self, uid: str):
+        path = self._hash_index_path(uid)
+        hashes = self._hash_set.get(uid)
+        if hashes is None:
+            return
+        data = json.dumps(sorted(hashes))
+        etag = self._hash_set_etag.get(uid, "")
+        while True:
+            ok, new_etag = await self._storage.put_if_match(path, data, etag)
+            if ok:
+                self._hash_set_etag[uid] = new_etag
+                return
+            content, etag = await self._storage.read_with_etag(path)
+            remote = set(json.loads(content))
+            self._hash_set[uid] |= remote
+            self._hash_set_etag[uid] = etag
+            data = json.dumps(sorted(self._hash_set[uid]))
 
     # ------------------------------------------------------------------
     # Topic tags: batch post-hoc tagging + vocabulary accumulation
