@@ -1,6 +1,6 @@
 # AgentStore Architecture
 
-> Version: 0.0.1 | This document is strictly aligned with the code — every module, endpoint, and prefix can be verified in the repository.
+> Version: 0.0.2 | This document is strictly aligned with the code — every module, endpoint, and prefix can be verified in the repository.
 
 ## 1. What It Is
 

@@ -1,6 +1,6 @@
 # AgentStore REST API Reference
 
-> Version 0.0.1. Prefer the **interactive Swagger UI** at `http://127.0.0.1:8080/docs`
+> Version 0.0.2. Prefer the **interactive Swagger UI** at `http://127.0.0.1:8080/docs`
 > (assets vendored into the package — works with no CDN/internet access);
 > raw schema at `/openapi.json` (importable into Apifox/Postman).
 
@@ -12,7 +12,7 @@
 | Auth                  | None — loopback-only by design. Never expose the port to a LAN without a gateway |
 | Remote browser access | `ssh -L 8080:127.0.0.1:8080 <host>` (VS Code Remote auto-forwards)               |
 | Writes                | **Synchronous** — a `200` from an add/import means the data is already persisted |
-| Health                | `GET /health` → `{"status":"ok","service":"agentstore","version":"0.0.1"}`       |
+| Health                | `GET /health` → `{"status":"ok","service":"agentstore","version":"0.0.2"}`       |
 | mem0 SDK probe        | `GET /v1/ping/` → `{"status":"ok", ...}`                                         |
 | MCP                   | Streamable HTTP mounted at `/mcp` (10 tools, see §6)                             |
 
