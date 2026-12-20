@@ -43,6 +43,11 @@ repos:
         language: system
         stages: [commit-msg]
         pass_filenames: true
+      - id: check-version
+        name: "version consistency (pyproject vs docs/CHANGELOG)"
+        entry: scripts/check_version.sh
+        language: system
+        pass_filenames: false
       - id: test-pre-push
         name: "full-stack unit tests (pre-push gate)"
         entry: make test
