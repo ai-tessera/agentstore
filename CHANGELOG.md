@@ -4,6 +4,27 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-20
+
+### Added
+
+- Write-time hash-set dedup replacing periodic full-table sweep (x28 S3 ops reduction).
+- Spacy detection guard in portable runtime build (warn-but-continue).
+
+### Changed
+
+- mem0 history_db_path relocated to `~/.agentstore/` state directory.
+
+### Fixed
+
+- `_list_pool_records` enriched shape uncaps dedup and listing paths; episodes now have truncation guard against capped `list_top_k`.
+- Session show CLI no longer crashes on special characters in message content (MarkupError).
+- Relative-time prefix injected into memory lines in the OpenCode plugin.
+
+### Performance
+
+- Sync cursor hashes split into per-session sidecar files (v2 format migration, x18 size reduction).
+
 ## [0.0.1] - 2026-12-06
 
 Initial open-source release.
