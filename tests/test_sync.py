@@ -373,8 +373,152 @@ async def test_backward_compat_legacy_cursor_initializes_delta_state(service, mo
     assert stats["checkpoints"] == 2 and stats["deltas"] == 0
     async with service._storage.open("sync/cursor.json") as f:
         cursor = json.loads(f.read().decode("utf-8"))
-    assert cursor["ses_a"]["seq"] == 1 and "m1" in cursor["ses_a"]["hashes"]
-    assert cursor["ses_b"]["seq"] == 1 and "m2" in cursor["ses_b"]["hashes"]
+    # Format v2: cursor entries carry scalars only; fingerprints live in sidecars
+    assert cursor["ses_a"]["seq"] == 1 and "hashes" not in cursor["ses_a"]
+    assert cursor["ses_b"]["seq"] == 1 and "hashes" not in cursor["ses_b"]
+    assert "m1" in json.loads(await _read(service, "sync/hashes/0/ses_a.json"))
+    assert "m2" in json.loads(await _read(service, "sync/hashes/0/ses_b.json"))
+
+
+async def _read(service, path):
+    async with service._storage.open(path) as f:
+        return f.read().decode("utf-8")
+
+
+# ------------------------------------------------------------------
+# Cursor format v2 (2026-12-20): hashes split into per-session sidecars
+# ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_inline_hashes_migrated_to_sidecar_without_resync(service, monkeypatch):
+    """v1 cursor (inline hashes) -> one poll migrates to sidecars; unchanged
+    sessions are NOT re-synced (migration keeps `updated` scalars intact)."""
+    state = _hot_state(int(T0 * 1000))
+    _patch_client(monkeypatch, state)
+    _fake_time(monkeypatch, T0)
+    v1 = {
+        "ses_a": {"updated": int(T0 * 1000), "messages": 1, "seq": 7, "hashes": {"m1": "aaaa1111bbbb"}},
+        "ses_b": {"updated": int(T0 * 1000), "messages": 1, "seq": 3, "hashes": {"m2": "cccc2222dddd"}},
+        "ses_gone": {"updated": 1, "messages": 0, "seq": 1, "hashes": {}},
+    }
+    await service._storage.store("sync/cursor.json", json.dumps(v1, ensure_ascii=False), overwrite=True)
+
+    stats = await service.poll_once()
+    assert stats["synced"] == 0 and stats["skipped"] == 2  # no re-sync, migration only
+
+    cursor = json.loads(await _read(service, "sync/cursor.json"))
+    assert all("hashes" not in entry for entry in cursor.values())
+    assert cursor["ses_a"]["seq"] == 7  # scalars survive the split
+    assert json.loads(await _read(service, "sync/hashes/0/ses_a.json")) == {"m1": "aaaa1111bbbb"}
+    assert json.loads(await _read(service, "sync/hashes/0/ses_b.json")) == {"m2": "cccc2222dddd"}
+    # Empty inline maps are stripped without a sidecar write (absent sidecar == {})
+    with pytest.raises(FileNotFoundError):
+        await _read(service, "sync/hashes/0/ses_gone.json")
+
+
+@pytest.mark.asyncio
+async def test_unchanged_sessions_never_touch_sidecar(service, monkeypatch):
+    """Hot path: sessions skipped by the updated-gate cost zero sidecar I/O."""
+    state = _hot_state(int(T0 * 1000))
+    _patch_client(monkeypatch, state)
+    _fake_time(monkeypatch, T0)
+    await service.poll_once()  # seed v2 cursor + sidecars
+
+    async def _boom(idx, sid):
+        raise AssertionError(f"sidecar read on unchanged session {sid}")
+
+    monkeypatch.setattr(service, "_load_hashes", _boom)
+    stats = await service.poll_once()
+    assert stats["synced"] == 0 and stats["skipped"] == 2  # no sidecar reads happened
+
+
+@pytest.mark.asyncio
+async def test_delta_diff_uses_sidecar_fingerprints(service, monkeypatch):
+    """Round trip: checkpoint writes sidecar; edit -> delta diff driven by it."""
+    state = _hot_state(int(T0 * 1000))
+    _patch_client(monkeypatch, state)
+    _fake_time(monkeypatch, T0)
+    assert (await service.poll_once())["checkpoints"] == 2
+    cursor = json.loads(await _read(service, "sync/cursor.json"))
+    assert "hashes" not in cursor["ses_a"]
+
+    # Edit m1 -> delta path must compare against the SIDECAR map, not the cursor
+    state["sessions"][0]["time"]["updated"] = int(T0 * 1000) + 5000
+    state["sessions"][1]["time"]["updated"] = int(T0 * 1000) + 5000
+    state["messages"]["ses_a"] = [
+        {"info": {"id": "m1", "role": "user", "time": {"created": 1000}}, "parts": [{"type": "text", "text": "edited"}]}
+    ]
+    stats = await service.poll_once()
+    assert stats["deltas"] == 1 and stats["checkpoints"] == 0
+    from agentstore import session_export
+
+    sidecar = json.loads(await _read(service, "sync/hashes/0/ses_a.json"))
+    assert sidecar == {"m1": session_export.message_hash(state["messages"]["ses_a"][0])}
+    cursor = json.loads(await _read(service, "sync/cursor.json"))
+    assert "hashes" not in cursor["ses_a"]  # still slim after the delta round
+
+
+@pytest.mark.asyncio
+async def test_missing_sidecar_forces_checkpoint_safe_degrade(service, monkeypatch):
+    """Version-skew safety: a v2 slim entry WITHOUT its sidecar (e.g. written by
+    a mixed-version fleet, or sidecar lost) forces a checkpoint, never a wrong delta."""
+    state = _hot_state(int(T0 * 1000))
+    _patch_client(monkeypatch, state)
+    _fake_time(monkeypatch, T0)
+    slim = {
+        "ses_a": {"updated": int(T0 * 1000) - 5000, "messages": 1, "seq": 2, "snapshot_at": T0 - 10},
+        "ses_b": {"updated": int(T0 * 1000) - 5000, "messages": 1, "seq": 2, "snapshot_at": T0 - 10},
+    }
+    await service._storage.store("sync/cursor.json", json.dumps(slim, ensure_ascii=False), overwrite=True)
+    # No sidecars written on purpose
+
+    stats = await service.poll_once()
+    assert stats["checkpoints"] == 2 and stats["deltas"] == 0
+    assert "m1" in json.loads(await _read(service, "sync/hashes/0/ses_a.json"))  # rebuilt
+
+
+@pytest.mark.asyncio
+async def test_migration_shrinks_whale_cursor(service, monkeypatch):
+    """Effectiveness: a whale session's cursor entry shrinks to a fraction of v1."""
+    whale_hashes = {f"m{i}": f"{i:012x}" for i in range(2000)}  # ~53 B/entry like prod
+    v1 = {"ses_whale": {"updated": 1, "messages": 2000, "seq": 1, "hashes": whale_hashes}}
+    v1_bytes = len(json.dumps(v1, ensure_ascii=False).encode("utf-8"))
+    await service._storage.store("sync/cursor.json", json.dumps(v1, ensure_ascii=False), overwrite=True)
+
+    cursor = await service._load_cursor(0)
+    assert await service._migrate_inline_hashes(0, cursor) is True
+    await service._save_cursor(0, cursor)
+
+    v2_bytes = len((await _read(service, "sync/cursor.json")).encode("utf-8"))
+    sidecar = json.loads(await _read(service, "sync/hashes/0/ses_whale.json"))
+    assert sidecar == whale_hashes  # no data lost in the split
+    assert v2_bytes < v1_bytes * 0.05  # 1.3MB-class v1 -> sub-100B scalars
+
+
+@pytest.mark.asyncio
+async def test_migration_idempotent_across_polls(service, monkeypatch):
+    """Second poll after migration writes no extra sidecars for unchanged sessions."""
+    state = _hot_state(int(T0 * 1000))
+    _patch_client(monkeypatch, state)
+    _fake_time(monkeypatch, T0)
+    v1 = {"ses_a": {"updated": int(T0 * 1000), "messages": 1, "seq": 1, "hashes": {"m1": "aaaa1111bbbb"}}}
+    await service._storage.store("sync/cursor.json", json.dumps(v1, ensure_ascii=False), overwrite=True)
+
+    await service.poll_once()  # migrates
+    first = await _read(service, "sync/cursor.json")
+
+    saved = []
+    real_save = service._save_hashes
+
+    async def _spy(idx, sid, hashes):
+        saved.append(sid)
+        await real_save(idx, sid, hashes)
+
+    monkeypatch.setattr(service, "_save_hashes", _spy)
+    stats = await service.poll_once()  # nothing changed -> pure skip
+    assert stats["skipped"] == 2 and saved == []
+    assert await _read(service, "sync/cursor.json") == first  # cursor not even rewritten
 
 
 @pytest.mark.asyncio

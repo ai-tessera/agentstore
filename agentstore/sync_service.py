@@ -344,6 +344,19 @@ class SyncService:
     # ------------------------------------------------------------------
     # Cursor
     # ------------------------------------------------------------------
+    #
+    # Format v2 (2026-12-20): per-session scalars stay in sync/cursor{,-idx}.json;
+    # the per-message `hashes` fingerprint map (delta-layer diff state, ~53
+    # B/message and growing monotonically with history length) moves to a
+    # per-session sidecar sync/hashes/{idx}/{sid}.json. Readers that only need
+    # `updated` (consolidation activity probe, pending-session scan, tasks pass)
+    # no longer pay for megabytes of hashes they never use.
+    # Compatibility: entries with an inline `hashes` key are v1 and are migrated
+    # by _migrate_inline_hashes on the next poll (idempotent). Old-version code
+    # reading a v2 slim entry sees no hashes and falls back to a full checkpoint
+    # (the safe path, see _should_checkpoint) -- version skew degrades to extra
+    # checkpoints, never to incorrect diffs.
+
     async def _load_cursor(self, idx: int) -> dict:
         try:
             path = f"sync/cursor-{idx}.json" if idx else "sync/cursor.json"
@@ -362,6 +375,42 @@ class SyncService:
     async def _save_cursor(self, idx: int, cursor: dict):
         path = f"sync/cursor-{idx}.json" if idx else "sync/cursor.json"
         await self._storage.store(path, json.dumps(cursor, ensure_ascii=False), overwrite=True)
+
+    @staticmethod
+    def hashes_path(idx: int, sid: str) -> str:
+        """Sidecar location for one session's delta fingerprint map (format v2)."""
+        return f"sync/hashes/{idx}/{sid}.json"
+
+    async def _load_hashes(self, idx: int, sid: str) -> dict:
+        """Per-session delta fingerprints; {} when no delta layer exists yet
+        (first sync, pre-#7 entry, or sidecar lost). Callers treat {} as
+        'force checkpoint' -- checkpoint rebuilds both the map and the sidecar."""
+        try:
+            async with self._storage.open(self.hashes_path(idx, sid)) as f:
+                return json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    async def _save_hashes(self, idx: int, sid: str, hashes: dict):
+        await self._storage.store(self.hashes_path(idx, sid), json.dumps(hashes, ensure_ascii=False), overwrite=True)
+
+    async def _migrate_inline_hashes(self, idx: int, cursor: dict) -> bool:
+        """Split legacy v1 inline `hashes` entries into sidecars (one-time, idempotent).
+
+        Returns True when any entry was slimmed (caller persists the cursor).
+        Empty maps are stripped without a sidecar write (absent sidecar == {}).
+        Entries already v2 are untouched, so re-running after an old-version
+        device reintroduces inline hashes is a safe no-op-or-remigrate.
+        """
+        migrated = False
+        for sid, entry in cursor.items():
+            hashes = entry.pop("hashes", None)
+            if hashes is None:
+                continue
+            if hashes:
+                await self._save_hashes(idx, sid, hashes)
+            migrated = True
+        return migrated
 
     # ------------------------------------------------------------------
     # Fetch (per-target, base_url parameterized)
@@ -447,7 +496,13 @@ class SyncService:
                     continue
 
                 cursor = await self._load_cursor(idx)
-                cursor_changed = False
+                # v1 -> v2 one-time split of inline hashes into sidecars; when it
+                # fires the slimmed cursor must be persisted even if every
+                # session below ends up skipped (unchanged sessions do NOT
+                # re-sync -- migration keeps their `updated` scalars intact).
+                cursor_changed = await self._migrate_inline_hashes(idx, cursor)
+                if cursor_changed:
+                    logger.info(f"Cursor {idx}: migrated inline hashes to per-session sidecars (format v2)")
 
                 for directory in directories:
                     project_id = self.resolve_project_id(directory)
@@ -471,7 +526,11 @@ class SyncService:
                             messages = await self._fetch_messages(client, url, sid, directory)
                             info_data = {**s, "source_agent": target_agent}
                             seq = int(prev.get("seq", 0)) + 1
-                            hashes = dict(prev.get("hashes", {}))
+                            # Format v2: fingerprints live in the sidecar, loaded
+                            # only here -- unchanged sessions (skipped above) cost
+                            # zero sidecar I/O, and slim-cursor readers elsewhere
+                            # never see the map at all.
+                            hashes = await self._load_hashes(idx, sid)
                             if self._should_checkpoint(prev, updated) or not hashes:
                                 # Checkpoint layer (#7): full snapshot; the debounce gate
                                 # keeps this at quiet-window / max-staleness cadence while
@@ -520,13 +579,19 @@ class SyncService:
                                         )
                                 except Exception as e:
                                     logger.debug(f"Session {sid} {name} sync skipped: {e}")
+                            # Sidecar BEFORE cursor entry: a crash between them
+                            # leaves the cursor stale, so the next poll re-syncs
+                            # and rewrites the sidecar idempotently. The reverse
+                            # order could leave a fresh cursor pointing at a
+                            # missing sidecar -> forced checkpoint (safe but
+                            # wasteful), never a wrong diff.
+                            await self._save_hashes(idx, sid, hashes)
                             cursor[sid] = {
                                 "updated": updated,
                                 "messages": len(messages),
                                 "synced_at": time.time(),
                                 "snapshot_at": snapshot_at,  # checkpoint time; staleness base
                                 "seq": seq,
-                                "hashes": hashes,
                                 "directory": s.get("directory", ""),
                                 "project_id": project_id,
                                 "source_agent": target_agent,

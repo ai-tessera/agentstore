@@ -129,3 +129,31 @@ async def test_cascade_collects_beyond_cap(tmp_path, monkeypatch):
     assert "rule1" in fake.deleted  # by_ref row citing the victim session
     assert not any(d.startswith("f") for d in fake.deleted)  # other sessions untouched
     assert result["deleted_memories"] == 11
+
+
+@pytest.mark.asyncio
+async def test_delete_session_purges_hash_sidecars(tmp_path, monkeypatch):
+    """Cursor format v2: deleting a session also removes its delta-fingerprint
+    sidecars for EVERY cursor index (cursor.json -> hashes/0, cursor-N -> hashes/N)."""
+    import json
+
+    rows = [_row("v0", session_id="victim")]
+    fake = _FakeMemory(rows, capped_results=[])
+    svc = _svc(tmp_path, monkeypatch, fake)
+    storage = svc._storage
+
+    await storage.store(
+        "sync/cursor.json", json.dumps({"victim": {"updated": 1}, "other": {"updated": 1}}), overwrite=True
+    )
+    await storage.store("sync/cursor-2.json", json.dumps({"victim": {"updated": 1}}), overwrite=True)
+    await storage.store("sync/hashes/0/victim.json", json.dumps({"m1": "h1"}), overwrite=True)
+    await storage.store("sync/hashes/2/victim.json", json.dumps({"m1": "h1"}), overwrite=True)
+    await storage.store("sync/hashes/0/other.json", json.dumps({"m9": "h9"}), overwrite=True)
+
+    await svc.delete_session("default", "victim")
+
+    remaining = await storage.list_files("sync/hashes", recursive=True)
+    assert [p for p in remaining if p.endswith("victim.json")] == []
+    assert any(p.endswith("other.json") for p in remaining)  # other sessions untouched
+    async with storage.open("sync/cursor.json") as f:
+        assert "victim" not in json.loads(f.read().decode("utf-8"))

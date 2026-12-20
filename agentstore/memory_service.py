@@ -1399,6 +1399,21 @@ class MemoryService:
                     cursors_purged.append(cursor_path)
             except (FileNotFoundError, json.JSONDecodeError):
                 continue
+        # 3b. Purge delta-fingerprint sidecars (cursor format v2): the sidecar
+        #     index matches its cursor file (cursor.json -> 0, cursor-N.json -> N).
+        for cursor_path in cursor_paths:
+            name = cursor_path.rsplit("/", 1)[-1]
+            if name == "cursor.json":
+                idx = 0
+            else:
+                digits = name[len("cursor-") : -len(".json")]
+                if not digits.isdigit():
+                    continue  # stray cursor-*.json not written by SyncService
+                idx = int(digits)
+            try:
+                await self._storage.remove(f"sync/hashes/{idx}/{session_id}.json")
+            except Exception:
+                pass  # best-effort: absent sidecar must not fail the delete
         try:
             async with self._storage.open("consolidation/state.json") as f:
                 state = json.loads(f.read().decode("utf-8"))
