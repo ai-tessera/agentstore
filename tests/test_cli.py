@@ -534,6 +534,43 @@ class TestSessionCommands:
         assert datetime.fromtimestamp(1790586297.473).strftime("%Y-%m-%d %H:%M") in result.output
         assert "-" in result.output, "Missing time field should show placeholder"
 
+    def test_session_show_escapes_markup_in_content(self, monkeypatch, mock_client):
+        """Chat text with bracket fragments ([/pdf], [x, [b]..[/b]) must render
+        literally -- pre-fix a stray closing tag raised MarkupError and cut off
+        the whole session listing (2026-12-12 finding)."""
+        routes = {
+            ("GET", "/sessions/ses_x"): FakeResponse(
+                200,
+                {
+                    "messages": [
+                        {"role": "user", "content": "read [b]this[/b] then [unclosed"},
+                        {"role": "assistant", "content": "done [/pdf] ok"},
+                    ]
+                },
+            )
+        }
+        monkeypatch.setattr("agentstore_cli.commands.session.Client", mock_client(routes))
+        result = runner.invoke(app, ["session", "show", "ses_x"])
+        assert result.exit_code == 0  # pre-fix: MarkupError -> exit_code != 0
+        assert "[b]this[/b]" in result.output  # literal, not styled away
+        assert "[unclosed" in result.output
+        assert "done [/pdf] ok" in result.output  # message AFTER the toxic one still visible
+
+    def test_session_show_truncate_note_keeps_length_and_escapes(self, monkeypatch, mock_client):
+        """Truncate path: content escaped, [total N chars] note visible -- pre-fix
+        the note's brackets were silently swallowed as a fake tag (length lost)."""
+        routes = {
+            ("GET", "/sessions/ses_t"): FakeResponse(
+                200,
+                {"messages": [{"role": "user", "content": "[x] " + "a" * 50}]},
+            )
+        }
+        monkeypatch.setattr("agentstore_cli.commands.session.Client", mock_client(routes))
+        result = runner.invoke(app, ["session", "show", "ses_t", "-t", "10"])
+        assert result.exit_code == 0
+        assert "[x] aaaaaa" in result.output  # escaped bracket renders literally
+        assert "[total 54 chars]" in result.output
+
 
 def test_mem_add_prints_memory_id(monkeypatch, mock_client):
     """Plan A: add output includes memory UUID (no longer just session_id)"""

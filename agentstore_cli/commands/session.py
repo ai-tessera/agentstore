@@ -5,6 +5,7 @@ from datetime import datetime
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from agentstore_cli.client import ApiError, Client, make_table
 
@@ -49,13 +50,23 @@ _ROLE_PREFIX = {
 
 
 def _render_msg(role: str, content: str, truncate: int) -> str:
-    """Render single message: [role]+prefix+content; truncate>0 truncates and notes original length"""
+    """Render single message: [role]+prefix+content; truncate>0 truncates and notes original length.
+
+    Message content is markup-escaped: chat text routinely contains bracket
+    fragments like [/pdf] or [x, which Rich parses as markup -- a stray closing
+    tag raises MarkupError and cuts off the whole session listing (2026-12-12
+    finding). Escape AFTER truncating so the limit counts user-perceived
+    characters and never splits a \\[ escape pair. The role label and the
+    truncation note keep their intentional markup (the note's own opening
+    bracket is \\[-escaped -- unescaped it was silently parsed as a fake tag
+    and the [total N chars] length info vanished).
+    """
     prefix, style = _ROLE_PREFIX.get(role, ("? ", "yellow"))
     full = str(content)
     label = f"[{style}]\\[{role}][/{style}]"  # \[ escaped: prevent Rich from swallowing [user] etc. as markup
     if truncate > 0 and len(full) > truncate:
-        full = full[:truncate] + f" [dim]...[total {len(full)} chars][/dim]"
-    return f"{label} {prefix}{full}"
+        return f"{label} {prefix}{escape(full[:truncate])} [dim]...\\[total {len(full)} chars][/dim]"
+    return f"{label} {prefix}{escape(full)}"
 
 
 def _die(e: ApiError):
