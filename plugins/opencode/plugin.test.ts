@@ -10,7 +10,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import AgentStorePlugin from "./opencode-mem0";
-import { extractMemories, extractUserText, formatMemLine, readPortFile } from "./core/entry-utils";
+import { extractMemories, extractUserText, formatMemLine, relAgeTag, readPortFile } from "./core/entry-utils";
 
 const HOST = "http://127.0.0.1:9988";
 const originalFetch = globalThis.fetch;
@@ -281,6 +281,63 @@ describe("pure functions", () => {
     expect(formatMemLine({ memory: "x", type: "rule" })).toBe("- [Rule] x");
     expect(formatMemLine({ memory: "x", type: "rule", polarity: "warning" })).toBe("- [Pitfall Rule] x");
     expect(formatMemLine({ memory: "x", type: "rule", polarity: "recovery" })).toBe("- [Troubleshooting Rule] x");
+  });
+
+  test("relAgeTag granularity boundaries (floor semantics, 30d/365d approximations)", () => {
+    const NOW = Date.parse("2026-12-20T12:00:00Z");
+    expect(relAgeTag(undefined, NOW)).toBeNull();
+    expect(relAgeTag("garbage", NOW)).toBeNull();
+    expect(relAgeTag("2026-12-20T11:59:30Z", NOW)).toBe("(0min ago)");
+    expect(relAgeTag("2026-12-20T11:01:00Z", NOW)).toBe("(59min ago)");
+    expect(relAgeTag("2026-12-20T11:00:00Z", NOW)).toBe("(1h ago)");
+    expect(relAgeTag("2026-12-19T13:00:00Z", NOW)).toBe("(23h ago)");
+    expect(relAgeTag("2026-12-19T12:00:00Z", NOW)).toBe("(1d ago)");
+    expect(relAgeTag("2026-11-21T12:00:00Z", NOW)).toBe("(29d ago)");
+    expect(relAgeTag("2026-11-20T12:00:00Z", NOW)).toBe("(1mo ago)");
+    expect(relAgeTag("2025-12-22T12:00:00Z", NOW)).toBe("(12mo ago)");
+    expect(relAgeTag("2025-12-20T12:00:00Z", NOW)).toBe("(1y ago)");
+    expect(relAgeTag("2024-08-20T12:00:00Z", NOW)).toBe("(2y ago)");
+    // Clock skew (future timestamp) clamps to zero rather than going negative
+    expect(relAgeTag("2026-12-20T13:00:00Z", NOW)).toBe("(0min ago)");
+  });
+
+  test("formatMemLine relative-age tag (2026-12-17 todo F)", () => {
+    const NOW = Date.parse("2026-12-20T12:00:00Z");
+    const realNow = Date.now;
+    Date.now = () => NOW;
+    try {
+      // Missing created_at -> no age tag (output unchanged vs pre-F)
+      expect(formatMemLine({ memory: "x" })).toBe("- x");
+      expect(formatMemLine({ memory: "x", created_at: "2026-11-20T12:00:00Z" })).toBe("- (1mo ago) x");
+      // Age tag sits after the source tag, before the text
+      expect(formatMemLine({ memory: "x", type: "rule", created_at: "2026-09-20T12:00:00Z" })).toBe(
+        "- [Rule] (3mo ago) x",
+      );
+      // Production call pattern: bare Array.map must not corrupt the age tag --
+      // the map callback's extra (index, array) arguments would silently land in
+      // a second parameter (the map(parseInt) trap); formatMemLine stays
+      // single-parameter so this keeps working.
+      const lines = [
+        { memory: "a", created_at: "2026-11-20T12:00:00Z" },
+        { memory: "b", created_at: "2026-12-19T12:00:00Z" },
+      ].map(formatMemLine);
+      expect(lines).toEqual(["- (1mo ago) a", "- (1d ago) b"]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("extractMemories carries created_at (top-level or hybrid-nested metadata)", () => {
+    const [a, b, c] = extractMemories({
+      results: [
+        { id: "1", memory: "x", created_at: "2026-01-01T00:00:00Z" },
+        { id: "2", memory: "y", metadata: { created_at: "2026-02-02T00:00:00Z" } },
+        { id: "3", memory: "z" },
+      ],
+    });
+    expect(a.created_at).toBe("2026-01-01T00:00:00Z");
+    expect(b.created_at).toBe("2026-02-02T00:00:00Z"); // hybrid-search path nests payload under metadata
+    expect(c.created_at).toBeUndefined();
   });
 
   test("extractUserText：parts 文本拼接 / synthetic 过滤 / message 兜底", () => {

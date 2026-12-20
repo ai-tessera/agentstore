@@ -961,6 +961,10 @@ class MemoryService:
                     score=r.get("score"),
                     metadata=r.get("metadata", {}),
                     refs=r.get("metadata", {}).get("refs", []),
+                    # Carry the timestamp through (mem0 returns it top-level): the
+                    # plugin's injection lines render a relative-age tag from it
+                    # (2026-12-17 todo F; hybrid path already nests it in metadata).
+                    created_at=r.get("created_at"),
                 )
             )
 
