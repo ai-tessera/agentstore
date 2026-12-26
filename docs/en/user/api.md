@@ -45,7 +45,7 @@ message/episode list (or a zero-count delete result), not `404`.
 | `GET /v1/memories/{id}/`         | Get one memory                                                                                    |
 | `PUT /v1/memories/{id}/`         | Update text/metadata (`{"text": ...}` or `{"data": ...}`)                                         |
 | `DELETE /v1/memories/{id}/`      | Delete one memory                                                                                 |
-| `DELETE /v1/memories/?user_id=`  | Delete **all** memories of a user                                                                 |
+| `DELETE /v1/memories/?user_id=`  | Delete all user memories; `app_id`/`run_id`/`agent_id` narrow the scope (see §4.5)                |
 | `GET /v1/memories/{id}/history/` | Change history of a memory                                                                        |
 | `GET /v1/event/{event_id}/`      | Async-event stub — always `{"status":"completed"}` (writes are sync)                              |
 | `GET /v1/entities/`              | Mem0 `AllUsers` envelope: `count` + `{type,name,totalMemories}` rows; `page`/`page_size` optional |
@@ -141,6 +141,20 @@ not raw cosine; see pitfall ⑤.
 Idempotent by content hash: re-run skips unchanged chunks; **any content change = a
 brand-new document version** (old version kept).
 
+### 4.5 `DELETE /v1/memories/` — scoped bulk delete
+
+`user_id` is required. With no other parameters this is a user-wide wipe (mem0
+`deleteAll` compatibility). `app_id`, `run_id`, and `agent_id` are optional and
+AND together: a project delete leaves global memories and other projects intact,
+and a session delete uses `app_id` + `run_id`. `run_id` also matches
+`metadata.session_id`, so auto-captured session rows written before run IDs were
+stored are still deleted. Rows missing a requested key do not match.
+
+```bash
+curl -X DELETE 'http://127.0.0.1:8080/v1/memories/?user_id=hehe&app_id=my-repo'
+curl -X DELETE 'http://127.0.0.1:8080/v1/memories/?user_id=hehe&app_id=my-repo&run_id=ses_123'
+```
+
 ## 5. Pitfalls
 
 1. **`session_id` lives in `metadata` for mem0 SDK callers** — the mem0 SDK has no
@@ -210,7 +224,7 @@ The MCP surface is the set of tools an agent invokes **on-demand during conversa
 | Endpoint not exposed    | Reason                                                                    |
 | ----------------------- | ------------------------------------------------------------------------- |
 | `PUT /v1/memories/{id}` | delete+add is equivalent                                                  |
-| `DELETE /v1/memories/`  | Wipe-all — too dangerous for agent surface                                |
+| `DELETE /v1/memories/`  | Bulk/wipe — too dangerous for agent surface                               |
 | `/sessions` list/delete | Cascade delete is irreversible; cross-session knowledge covered by search |
 | `/consolidate/*`        | Operator trigger/monitoring, CLI only                                     |
 | `/backups/* /restore`   | Backup/restore is admin operation                                         |

@@ -78,6 +78,38 @@ class TestMem0CompatEndpoints:
         resp = client.delete("/v1/memories/", params={"user_id": "u1"})
         assert resp.status_code in [200, 500]
 
+    def test_delete_all_memories_forwards_scope(self, client, monkeypatch):
+        import api_server
+
+        calls = {}
+
+        class _FakeService:
+            async def delete_all_memories(self, **kwargs):
+                calls.update(kwargs)
+                return 3
+
+        async def _fake_get_service():
+            return _FakeService()
+
+        monkeypatch.setattr(api_server, "get_service", _fake_get_service)
+        resp = client.delete(
+            "/v1/memories/",
+            params={
+                "user_id": "u1",
+                "app_id": "proj-a",
+                "run_id": "ses-1",
+                "agent_id": "agent-x",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["deleted"] == 3
+        assert calls == {
+            "user_id": "u1",
+            "app_id": "proj-a",
+            "run_id": "ses-1",
+            "agent_id": "agent-x",
+        }
+
 
 class TestSessionHistoryFallback:
     """session show fallback: read from sync export.json when recall/ has no record (p6 legacy gap fix)"""

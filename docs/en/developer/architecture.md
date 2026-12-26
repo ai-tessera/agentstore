@@ -187,7 +187,7 @@ Document RAG: **verbatim chunking by default** (infer=False, zero-LLM, free to i
 
 User-facing endpoint reference with curl examples and pitfalls: [`docs/en/user/api.md`](../user/api.md). `/docs` serves Swagger UI from vendored assets (`agentstore/static/swagger-ui/`, no CDN dependency); `/redoc` disabled.
 
-- **Mem0 v3-compatible subset**: `POST /v3/memories/{,/add/,/search/}`, `GET/PUT/DELETE /v1/memories/{id}`, `DELETE /v1/memories/` (wipe-all), `/v1/memories/{id}/history/`, `/v1/entities/`, `/v1/ping/`, `/v1/event/{event_id}/` (async receipts).
+- **Mem0 v3-compatible subset**: `POST /v3/memories/{,/add/,/search/}`, `GET/PUT/DELETE /v1/memories/{id}`, `DELETE /v1/memories/` (user-wide, or scoped by `app_id`/`run_id`/`agent_id`), `/v1/memories/{id}/history/`, `/v1/entities/`, `/v1/ping/`, `/v1/event/{event_id}/` (async receipts).
 - **Sessions**: `GET /sessions`, `/sessions/{sid}` (recall→sessions fallback), `DELETE /sessions/{sid}` (cascade: memories/objects/cursors), `/sessions/{sid}/episodes`, `POST /sessions/{sid}/messages` (importer path; optional `session_created_at`/`session_updated_at` carry source-side real times so import time is not recorded as session creation time).
 - **Backup**: `POST /backups` (CLI exposes as `agentstore backup`), `GET /backups`, `GET /backups/{sid}`; restore: `POST /sessions/restore` (with projectID matching/path remapping/message-count protection).
 - **Knowledge/Artifacts**: `POST /knowledge/docs`, `GET /knowledge/docs{,/content}`; `POST /artifacts{,/upload}`, `GET /artifacts{,/{id},/{id}/content}`, `DELETE /artifacts/{id}` (O(1) `_index` pointer resolution; multipart direct-to-S3, no base64 bloat; delete does not cascade).

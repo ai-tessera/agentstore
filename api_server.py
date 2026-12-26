@@ -460,11 +460,21 @@ async def delete_memory(memory_id: str):
 
 
 @app.delete("/v1/memories/")
-async def delete_all_memories(user_id: str):
-    """Delete all user memories (Mem0 v1 compatible, deleteAll)"""
+async def delete_all_memories(
+    user_id: str,
+    app_id: str | None = None,
+    run_id: str | None = None,
+    agent_id: str | None = None,
+):
+    """Delete user memories, optionally narrowed by project/run/agent (Mem0 v1 deleteAll)"""
     service = await get_service()
     try:
-        count = await service.delete_all_memories(user_id=user_id)
+        count = await service.delete_all_memories(
+            user_id=user_id,
+            app_id=app_id,
+            run_id=run_id,
+            agent_id=agent_id,
+        )
         return JSONResponse({"message": "Memories deleted successfully!", "deleted": count})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

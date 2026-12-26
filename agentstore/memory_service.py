@@ -1321,13 +1321,63 @@ class MemoryService:
         await asyncio.to_thread(_upsert)
         return card_id
 
-    async def delete_all_memories(self, user_id: str) -> int:
-        """Delete all memories for a user, return deletion count"""
+    async def delete_all_memories(
+        self,
+        user_id: str,
+        app_id: str | None = None,
+        run_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> int:
+        """Delete memories for a user, optionally narrowed by project/run/agent.
+
+        With no scope filters this remains the mem0-compatible user-wide wipe. When a
+        filter is present, list the user's pool and delete only rows whose payload
+        matches every supplied dimension (mem0's delete_all has no app_id dimension).
+        """
         uid, _ = self._resolve_user_id(user_id)
-        existing = await self.get_all_memories(user_id=uid)
-        count = existing.total
-        await asyncio.to_thread(self._memory.delete_all, user_id=uid)
-        return count
+        filters = {
+            key: value
+            for key, value in (("app_id", app_id), ("run_id", run_id), ("agent_id", agent_id))
+            if value is not None
+        }
+        if not filters:
+            existing = await self.get_all_memories(user_id=uid)
+            count = existing.total
+            await asyncio.to_thread(self._memory.delete_all, user_id=uid)
+            return count
+
+        records = await self._list_pool_records(uid)
+
+        def _matches(record: dict) -> bool:
+            metadata = record.get("metadata") or {}
+            for key, value in filters.items():
+                # Session-scoped auto-capture rows carry only metadata.session_id;
+                # explicit session-scope writes carry run_id. Match either so older
+                # session data is not silently left behind.
+                if key == "run_id":
+                    actual = metadata.get("run_id", record.get("run_id"))
+                    if value in (actual, metadata.get("session_id")):
+                        continue
+                    return False
+                actual = metadata.get(key, record.get(key))
+                if actual != value:
+                    return False
+            return True
+
+        victim_ids = [record["id"] for record in records if _matches(record)]
+
+        def _delete_matching() -> int:
+            deleted = 0
+            for memory_id in victim_ids:
+                try:
+                    self._memory._delete_memory(memory_id)
+                    deleted += 1
+                except ValueError:
+                    # Already removed by a concurrent delete: ensure-gone is idempotent.
+                    pass
+            return deleted
+
+        return await asyncio.to_thread(_delete_matching)
 
     async def list_entities(self) -> dict:
         """Enumerate user/agent/app/run entities and their memory counts.

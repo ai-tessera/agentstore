@@ -45,7 +45,7 @@
 | `GET /v1/memories/{id}/`         | 获取单条记忆                                                                            |
 | `PUT /v1/memories/{id}/`         | 更新文本/元数据（`{"text": ...}` 或 `{"data": ...}`）                                   |
 | `DELETE /v1/memories/{id}/`      | 删除单条记忆                                                                            |
-| `DELETE /v1/memories/?user_id=`  | 删除某用户的**全部**记忆                                                                |
+| `DELETE /v1/memories/?user_id=`  | 删除某用户的全部记忆；`app_id`/`run_id`/`agent_id` 可缩小范围（见 §4.5）                |
 | `GET /v1/memories/{id}/history/` | 记忆的变更历史                                                                          |
 | `GET /v1/event/{event_id}/`      | 异步事件占位 —— 始终返回 `{"status":"completed"}`（写入是同步的）                       |
 | `GET /v1/entities/`              | Mem0 `AllUsers` 信封：`count` + `{type,name,totalMemories}` 行；`page`/`page_size` 可选 |
@@ -141,6 +141,19 @@ curl -s http://127.0.0.1:8080/v3/memories/add/ -H 'Content-Type: application/jso
 按内容哈希幂等：重复运行会跳过未变化的 chunk；**任何内容变化 = 一个全新的
 文档版本**（旧版本保留）。
 
+### 4.5 `DELETE /v1/memories/` —— 按范围批量删除
+
+`user_id` 必填。不带其他参数时是用户级全量清空（兼容 mem0 `deleteAll`）。
+`app_id`、`run_id`、`agent_id` 可选，多个条件按 AND 组合：删除项目不会影响
+全局记忆和其他项目，删除会话使用 `app_id` + `run_id`。`run_id` 也会匹配
+`metadata.session_id`，因此早期未写入 run ID 的自动捕获会话行也能被删除。
+缺少所请求键的行不会命中。
+
+```bash
+curl -X DELETE 'http://127.0.0.1:8080/v1/memories/?user_id=hehe&app_id=my-repo'
+curl -X DELETE 'http://127.0.0.1:8080/v1/memories/?user_id=hehe&app_id=my-repo&run_id=ses_123'
+```
+
 ## 5. 坑点
 
 1. **对 mem0 SDK 调用方，`session_id` 位于 `metadata` 内** —— mem0 SDK 没有
@@ -206,7 +219,7 @@ token 的常驻 LLM 上下文。工具按以下原则挑选：
 | 未暴露的端点            | 原因                                   |
 | ----------------------- | -------------------------------------- |
 | `PUT /v1/memories/{id}` | delete+add 等价                        |
-| `DELETE /v1/memories/`  | 清空全部 —— 对智能体接口过于危险       |
+| `DELETE /v1/memories/`  | 批量/清空 —— 对智能体接口过于危险      |
 | `/sessions` 列表/删除   | 级联删除不可逆；跨会话知识已由搜索覆盖 |
 | `/consolidate/*`        | 运维触发/监控，仅限 CLI                |
 | `/backups/* /restore`   | 备份/恢复属于管理操作                  |

@@ -184,7 +184,7 @@ mem0 引擎之上的统一门面：
 
 带 curl 示例与坑点的用户面向端点参考：[`docs/zh/user/api.md`](../user/api.md)。`/docs` 从 vendored 资源（`agentstore/static/swagger-ui/`，无 CDN 依赖）提供 Swagger UI；`/redoc` 已禁用。
 
-- **Mem0 v3 兼容子集**：`POST /v3/memories/{,/add/,/search/}`、`GET/PUT/DELETE /v1/memories/{id}`、`DELETE /v1/memories/`（全量清空）、`/v1/memories/{id}/history/`、`/v1/entities/`、`/v1/ping/`、`/v1/event/{event_id}/`（异步回执）。
+- **Mem0 v3 兼容子集**：`POST /v3/memories/{,/add/,/search/}`、`GET/PUT/DELETE /v1/memories/{id}`、`DELETE /v1/memories/`（用户全量，或按 `app_id`/`run_id`/`agent_id` 限定）、`/v1/memories/{id}/history/`、`/v1/entities/`、`/v1/ping/`、`/v1/event/{event_id}/`（异步回执）。
 - **会话**：`GET /sessions`、`/sessions/{sid}`（recall→sessions 回退）、`DELETE /sessions/{sid}`（级联：记忆/对象/游标）、`/sessions/{sid}/episodes`、`POST /sessions/{sid}/messages`（导入器路径；可选 `session_created_at`/`session_updated_at` 携带源端真实时间，使导入时间不被记为会话创建时间）。
 - **备份**：`POST /backups`（CLI 以 `agentstore backup` 暴露）、`GET /backups`、`GET /backups/{sid}`；恢复：`POST /sessions/restore`（带 projectID 匹配/路径重映射/消息数保护）。
 - **知识/产物**：`POST /knowledge/docs`、`GET /knowledge/docs{,/content}`；`POST /artifacts{,/upload}`、`GET /artifacts{,/{id},/{id}/content}`、`DELETE /artifacts/{id}`（O(1) `_index` 指针解析；multipart 直传 S3，无 base64 膨胀；删除不级联）。
