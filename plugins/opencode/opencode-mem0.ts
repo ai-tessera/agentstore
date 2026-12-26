@@ -568,7 +568,7 @@ Identity context (resolved at plugin startup):
           const effScope: Scope = resolveToolScope(args.scope ? asScope(args.scope) : undefined, loadDefaultScope());
           const sp = scopeWriteParams(effScope, userId, appId, sessionId);
           const finalUserId = args.agent_id ? args.user_id : (args.user_id ?? sp.user_id);
-          const finalAppId = args.app_id ?? sp.app_id;
+          const finalAppId = effScope === "global" ? undefined : (args.app_id ?? sp.app_id);
 
           const meta = args.metadata ?? {};
           if (meta.confidence === undefined) meta.confidence = 0.7;
@@ -950,7 +950,7 @@ Identity context (resolved at plugin startup):
         const activeScope = loadDefaultScope();
         if (activeScope !== "project") {
           systemContext.push(
-            `Active default memory scope is "${activeScope}" (set via /agentstore-scope). Memory tools use this when no explicit scope is given: "session" limits to this run (run_id="${sessionId}"); "global" spans all your projects (app_id="*"). Pass an explicit scope to override per call. delete_all_memories still requires an explicit scope="global" to delete user-wide.`,
+            `Active default memory scope is "${activeScope}" (set via /agentstore-scope). Memory tools use this when no explicit scope is given: "session" limits to this run (run_id="${sessionId}"); "global" spans all your projects (user_id only, no app_id). Pass an explicit scope to override per call. delete_all_memories still requires an explicit scope="global" to delete user-wide.`,
           );
         }
       } catch (err: any) {

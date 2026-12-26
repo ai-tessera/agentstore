@@ -322,6 +322,27 @@ describe("degraded robustness", () => {
   });
 });
 
+describe("explicit global writes", () => {
+  test("add_memory scope=global works with project default and drops app_id", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, { settings: { default_scope: "project" } });
+    await hooks.tool.add_memory.execute({
+      text: "Reusable global tool: md2docx",
+      scope: "global",
+      user_id: "u-global",
+      app_id: "proj-should-drop",
+    });
+    await flush();
+
+    const adds = calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/"));
+    expect(adds.length).toBe(1);
+    const body = JSON.parse(adds[0].body);
+    expect(body.user_id).toBe("u-global");
+    expect(body.app_id).toBeUndefined();
+    expect(body.run_id).toBeUndefined();
+  });
+});
+
 describe("tool hooks", () => {
   test("writing MEMORY.md is intercepted by the before hook", async () => {
     const hooks = await makePlugin([]);

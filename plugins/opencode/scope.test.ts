@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { scopeSearchFilters, scopeWriteParams, asScope, resolveDefaultScope } from "./scope";
+import { scopeSearchFilters, scopeWriteParams, asScope, resolveDefaultScope, resolveToolScope } from "./scope";
 
 describe("memory scope (pi-agent parity)", () => {
   test("project scope = this repo", () => {
@@ -34,6 +34,16 @@ describe("memory scope (pi-agent parity)", () => {
     expect(scopeWriteParams("global", "u", "app", "run")).toEqual({
       user_id: "u",
     });
+  });
+
+  test("explicit global works when project is the default", () => {
+    expect(resolveToolScope("global", "project")).toBe("global");
+  });
+
+  test("explicit scope overrides the configured default", () => {
+    expect(resolveToolScope(undefined, "project")).toBe("project");
+    expect(resolveToolScope(undefined, "global")).toBe("global");
+    expect(resolveToolScope("session", "global")).toBe("session");
   });
 
   test("default scope is project when settings are absent", () => {

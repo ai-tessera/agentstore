@@ -15,7 +15,7 @@ The three scopes:
 - `project` (default) — this repo only. Filters by `user_id` + `app_id`.
 - `session` — this run only. Adds `run_id` (the current session) so memories are
   isolated to this conversation.
-- `global` — across ALL your projects. Reads use `app_id="*"`; writes drop
+- `global` — across ALL your projects. Filters by `user_id` only; writes drop
   `app_id` so the memory is user-wide.
 
 ## Execution
@@ -52,7 +52,7 @@ Look at the user's message for a target scope word: `project`, `session`, or
 
      project  - this repo only (user + app_id)        <marker if active>
      session  - this run only (adds run_id)           <marker if active>
-     global   - all your projects (app_id = *)         <marker if active>
+     global   - all your projects (user-wide)          <marker if active>
 
    User:    ${MEM0_USER_ID}
    Project: ${MEM0_APP_ID}

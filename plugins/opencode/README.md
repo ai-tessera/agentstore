@@ -94,7 +94,7 @@ Automatic capture saves every tenth qualifying user prompt by default (`capture_
 
 Automatic capture uses the user and repository IDs, with the session ID in metadata. Explicit `session`-scope writes and searches use the top-level `run_id` filter. A session-scoped search therefore does not automatically include project memories that only carry `metadata.session_id`.
 
-These `project`/`session`/`global` scopes are specific to this integration, not the Python plugins' `repo`/`dir`/`mine` scopes. Global tool access requires the user to enable it through `/agentstore-scope global` or plugin settings first.
+These `project`/`session`/`global` scopes are specific to this integration, not the Python plugins' `repo`/`dir`/`mine` scopes. An explicit `scope="global"` works per call when the user asks for cross-project memory; use `/agentstore-scope global` to make it the default.
 
 ## Verify
 

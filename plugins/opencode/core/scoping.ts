@@ -11,11 +11,7 @@ export function normalizeScope(value: unknown): Scope {
 }
 
 export function resolveToolScope(requested: Scope | undefined, configured: Scope): Scope {
-  const scope = requested ?? configured;
-  if (scope === "global" && configured !== "global") {
-    throw new Error("Select global scope in the plugin settings or /mem0-scope command first.");
-  }
-  return scope;
+  return requested ?? configured;
 }
 
 function validateContext(scope: Scope, context: ScopeContext): void {

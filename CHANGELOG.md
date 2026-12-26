@@ -15,6 +15,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - OpenCode non-interactive retrieval: short Chinese questions now search memories even when the project count is zero.
+- Explicit `scope="global"` memory operations no longer require changing the persisted default scope first.
 - Auto-capture buffers flush on `session.idle`, and flush failures are logged.
 
 ## [0.0.2] - 2026-12-20
