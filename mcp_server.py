@@ -13,6 +13,7 @@ Usage:
 """
 
 import asyncio
+import importlib.metadata
 import logging
 import os
 import sys
@@ -61,11 +62,16 @@ async def get_service() -> MemoryService:
 # MCP Server definition
 # ==============================================================================
 
+try:
+    _APP_VERSION = importlib.metadata.version("agentstore")
+except importlib.metadata.PackageNotFoundError:  # dev tree without installed dist-info
+    _APP_VERSION = "dev"
+
 server = MCPServer(
     name="agentstore",
     title="AgentStore",
     description="AI Agent cloud memory storage — memory refinement, retrieval, session management, artifact hosting",
-    version="0.1.0",
+    version=_APP_VERSION,
 )
 
 

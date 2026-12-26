@@ -84,7 +84,7 @@ def test_setup_write_tolerates_service_install_failure(fake_home, monkeypatch):
 
 def test_setup_codex_write_auto_installs_service(fake_home, monkeypatch):
     """setup --agent codex --write chains into service install (parity with the opencode path)"""
-    monkeypatch.setattr("agentstore_cli.commands.codex_setup.setup_codex", lambda write: None)
+    monkeypatch.setattr("agentstore_cli.commands.codex_setup.setup_codex", lambda write, **kwargs: None)
     called = []
     monkeypatch.setattr(svc, "_systemd_available", lambda: True)
     monkeypatch.setattr(
@@ -99,7 +99,7 @@ def test_setup_codex_write_auto_installs_service(fake_home, monkeypatch):
 
 def test_setup_codex_preview_skips_service_install(fake_home, monkeypatch):
     """codex preview (no --write) modifies nothing, including the service"""
-    monkeypatch.setattr("agentstore_cli.commands.codex_setup.setup_codex", lambda write: None)
+    monkeypatch.setattr("agentstore_cli.commands.codex_setup.setup_codex", lambda write, **kwargs: None)
     called = []
     monkeypatch.setattr(svc, "_systemd_available", lambda: True)
     monkeypatch.setattr(svc, "install", lambda system, port, force: called.append(1))

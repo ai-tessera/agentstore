@@ -8,12 +8,12 @@
 `codex-rs/memories/` (a read crate + a write crate) plus `core/src/context/memory.rs`
 implement a memory pipeline structurally similar to agentstore's:
 
-| Component | codex native                                                                                    | agentstore counterpart                |
-| --------- | ----------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Phase 1   | rollout extraction (per-session LLM -> raw_memory/summary -> state DB)                          | `_episodes_pass` (session -> episode) |
-| Phase 2   | global consolidation (merge into `~/.codex/memories/` file artifacts + consolidation sub-agent) | `_rules_pass` (episode -> rule)       |
-| Read path | injects a developer-role `memories.instructions` fragment (<=10k tokens, truncated at 8.9KB)    | plugin first-message memory block     |
-| Storage   | state DB (SQLite) + `~/.codex/memories/` (raw_memories.md, rollout_summaries/, git baseline)    | S3 bucket + vector store              |
+| Component | codex native                                                                                    | agentstore counterpart                  |
+| --------- | ----------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Phase 1   | rollout extraction (per-session LLM -> raw_memory/summary -> state DB)                          | `_consolidate_one` (session -> episode) |
+| Phase 2   | global consolidation (merge into `~/.codex/memories/` file artifacts + consolidation sub-agent) | `_rules_pass` (episode -> rule)         |
+| Read path | injects a developer-role `memories.instructions` fragment (<=10k tokens, truncated at 8.9KB)    | plugin first-message memory block       |
+| Storage   | state DB (SQLite) + `~/.codex/memories/` (raw_memories.md, rollout_summaries/, git baseline)    | S3 bucket + vector store                |
 
 **Key difference**: codex native memory is **purely local** - no cloud sync, no cross-device,
 no object storage, no vector semantic retrieval (it picks Top-N files by
@@ -51,7 +51,7 @@ config parsing).
 ```toml
 # ~/.codex/config.toml
 [mcp_servers.agentstore]
-url = "http://127.0.0.1:9527/mcp"          # StreamableHttp transport
+url = "http://127.0.0.1:8080/mcp"          # StreamableHttp transport
 ```
 
 The agentstore `/mcp` endpoint already exposes 10 tools, usable as-is.
@@ -65,10 +65,10 @@ line:
 | ------------------------------- | ------------------------------- | -------------------------------------------- |
 | `SessionMeta`                   | session metadata line           | -> session info (title/directory/timestamps) |
 | `ResponseItem`                  | user/assistant messages etc.    | -> messages[]                                |
-| `TurnContext`                   | turn context (cwd changes etc.) | directory extracted                          |
+| `TurnContext`                   | turn context (cwd changes etc.) | ignored during import; restore uses its cwd  |
 | other runtime metadata variants | -                               | skipped                                      |
 
-Import pipeline: `CodexParser` + `agentstore import codex` - reuses
+Import pipeline: `_parse_rollout()` in `agentstore/codex_importer.py` + `agentstore import codex` - reuses
 `POST /sessions/{sid}/messages` (`session_created_at`/`session_updated_at` anchor the real
 times), CHUNK=50 batching + state-file resume; session_id uses the rollout UUID;
 `metadata.source="codex"` anchors agent attribution.
@@ -99,9 +99,9 @@ times), CHUNK=50 batching + state-file resume; session_id uses the rollout UUID;
 - `setup --agent codex`: writes `[mcp_servers.agentstore]` + the `[memories]` double-off
   (TOML merge-write, not overwrite; original values backed up in the manifest);
   `uninstall` restores byte-for-byte.
-- TOML editing uses `tomlkit` (comment/format preserving); codex config has strict
-  validation (`deny_unknown_fields`), so setup runs a schema-validation or dry-run pass
-  afterwards.
+- TOML editing is surgical (section-boundary text operations), preserving comments and
+  formatting without a new dependency; setup only runs a `tomllib.loads` parse
+  postcondition afterwards (not full schema validation or a dry-run pass).
 
 ## 7. Cross-agent restore conclusion
 

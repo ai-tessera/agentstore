@@ -1,5 +1,6 @@
-"""Docs ↔ API parity gate: every FastAPI route must be documented in docs/user/api.md
-(and every documented endpoint must still exist in code).
+"""Docs ↔ API parity gate: every FastAPI route must be documented in both
+`docs/en/user/api.md` and `docs/zh/user/api.md` (and every documented endpoint must
+still exist in code).
 
 Why this exists: `POST /consolidate/gc` shipped in code but never appeared in api.md
 (found by manual audit 2026-11-12). Swagger UI stays correct automatically (generated
@@ -17,7 +18,10 @@ from fastapi.routing import APIRoute
 
 from api_server import app
 
-API_MD = Path(__file__).resolve().parent.parent / "docs" / "user" / "api.md"
+API_DOCS = [
+    Path(__file__).resolve().parent.parent / "docs" / "en" / "user" / "api.md",
+    Path(__file__).resolve().parent.parent / "docs" / "zh" / "user" / "api.md",
+]
 
 _METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH"}
 
@@ -59,9 +63,9 @@ def _app_endpoints() -> set[tuple[str, str]]:
     return endpoints
 
 
-def _doc_endpoints() -> set[tuple[str, str]]:
-    """(method, normalized path) extracted from every `METHOD /path` token in api.md."""
-    text = API_MD.read_text(encoding="utf-8")
+def _doc_endpoints(path: Path) -> set[tuple[str, str]]:
+    """(method, normalized path) extracted from every `METHOD /path` token in an API doc."""
+    text = path.read_text(encoding="utf-8")
     found = set()
     for m in re.finditer(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s|)`]+)", text):
         found.add((m.group(1), _norm_doc_path(m.group(2))))
@@ -70,17 +74,19 @@ def _doc_endpoints() -> set[tuple[str, str]]:
 
 def test_every_route_is_documented():
     """Code → docs: no route ships undocumented"""
-    undocumented = _app_endpoints() - APP_ALLOWLIST - _doc_endpoints()
-    assert not undocumented, (
-        f"{len(undocumented)} route(s) missing from {API_MD.name} "
-        f"(add to the endpoint table or APP_ALLOWLIST): {sorted(undocumented)}"
-    )
+    for doc in API_DOCS:
+        undocumented = _app_endpoints() - APP_ALLOWLIST - _doc_endpoints(doc)
+        assert not undocumented, (
+            f"{len(undocumented)} route(s) missing from {doc} "
+            f"(add to the endpoint table or APP_ALLOWLIST): {sorted(undocumented)}"
+        )
 
 
 def test_every_documented_endpoint_exists():
     """Docs → code: no stale endpoint survives in the reference"""
-    stale = _doc_endpoints() - DOC_ALLOWLIST - _app_endpoints()
-    assert not stale, (
-        f"{len(stale)} endpoint(s) documented in {API_MD.name} but not in the app "
-        f"(remove from doc or add to DOC_ALLOWLIST): {sorted(stale)}"
-    )
+    for doc in API_DOCS:
+        stale = _doc_endpoints(doc) - DOC_ALLOWLIST - _app_endpoints()
+        assert not stale, (
+            f"{len(stale)} endpoint(s) documented in {doc} but not in the app "
+            f"(remove from doc or add to DOC_ALLOWLIST): {sorted(stale)}"
+        )

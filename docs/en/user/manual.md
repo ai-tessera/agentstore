@@ -61,7 +61,7 @@ bumping the distiller's prompt version re-distills everything.
 
 ### 2.4 Tuning
 
-- **Batch size**: `{"capture_every": 5}` in `~/.mem0/settings.json` (default 3,
+- **Batch size**: `{"capture_every": 5}` in `~/.mem0/settings.json` (default 10,
   applies live — no restart). Leftover buffered messages flush before context
   compaction; on process exit an un-flushed remainder (< N) is lost, and
   consolidation is the backstop.
@@ -192,14 +192,14 @@ Infer-mode writes get 1–3 topic tags auto-suggested per batch (LLM, best-effor
 vocabulary); manual tags via `--tags` / `mem tag` always win — auto-suggestions merge in, never
 overwrite. Verbatim writes stay untagged unless `--tags` is given.
 
-With OpenCode connected you rarely `add` manually — the plugin buffers user messages and distills the whole batch every `capture_every` messages (default 3; set in `~/.mem0/settings.json`, e.g. `{"capture_every": 5}`), flushing any remainder before context compaction.
+With OpenCode connected you rarely `add` manually — the plugin buffers user messages and distills the whole batch every `capture_every` messages (default 10; set in `~/.mem0/settings.json`, e.g. `{"capture_every": 5}`), flushing any remainder before context compaction.
 
 > Writing the exact same text twice never duplicates: the service sweeps exact-hash
 > duplicates after every write (keeps the earliest, prints `dedup: cleaned N duplicates`),
 > and search results are deduplicated by content hash as well.
 
 > **Relevance score semantics**: retrieval is hybrid by default — the memory engine fuses
-> vector similarity with BM25 full-text matching (and entity boosts) into one [0,1] score.
+> vector similarity with a sigmoid-normalized BM25 full-text leg into one [0,1] score; profile pages are appended in a separate channel.
 > Keyword-bearing queries (CVE IDs, model names, error strings) now hit exact matches even
 > when short "hub" memories sit close to every query in vector space. Set
 > `vector_store.lancedb_s3.hybrid: false` to disable the full-text leg; the service also
@@ -550,7 +550,7 @@ What it writes (all reversed by `agentstore uninstall`; originals backed up unde
 - `~/.codex/config.toml`: an `[mcp_servers.agentstore]` entry pointing at
   `http://127.0.0.1:<port>/mcp/` — the port follows `~/.agentstore/agentstore.port`, so MCP and
   the service never drift (doctor's "MCP URL consistency" check verifies this);
-- codex's **native memories are disabled** (`[memories] generate=false, use=false`) — the same
+- codex's **native memories are disabled** (`[memories] generate_memories=false, use_memories=false`) — the same
   anti-double-distillation contract as zl's kmem handover (Shape 3);
 - `~/.codex/AGENTS.md`: a managed memory-usage section between `<!-- agentstore:begin -->` /
   `<!-- agentstore:end -->` markers — only that block is ever rewritten, your own instructions
@@ -640,7 +640,7 @@ Every LLM call AgentStore makes on your behalf is accounted as **chat tokens** (
 ```bash
 agentstore usage              # today by scope + budget status
 agentstore usage --days 14    # with daily history
-curl localhost:9527/usage     # same as JSON (GET /usage)
+curl localhost:8080/usage     # same as JSON (GET /usage)
 ```
 
 ### Daily budget
@@ -687,7 +687,7 @@ The budget is a **soft limit**: counters flush every 60s and multi-device pools 
 - **Behind a SOCKS5 proxy** — Supported out of the box.
 - **`status` says not running but it is** — Expected under systemd: use `systemctl --user status agentstore`.
 - **Disable session backup** — `sync.enabled: false` in config.yaml.
-- **MinIO reports low disk / writes start failing (502) while buckets look small** — failed PUTs leave staged parts in `<minio-data>/.minio.sys/tmp` (observed 14-16 GB after upstream storms; deleting bucket objects does NOT free them). Clean with `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` (MinIO auto-GCs after ~24 h; run sooner during incidents, with writers quiesced). Also check vector-store manifest growth: `lancedb_s3` now self-optimizes every `optimize_every_commits` (default 500); older installs can compact manually: stop writers, run `table.optimize(cleanup_older_than=timedelta(0))` (minutes, lossless), then resume.
+- **MinIO reports low disk / writes start failing (502) while buckets look small** — failed PUTs leave staged parts in `<minio-data>/.minio.sys/tmp` (observed 14-16 GB after upstream storms; deleting bucket objects does NOT free them). Clean with `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` (MinIO auto-GCs after ~24 h; run sooner during incidents, with writers quiesced). Also check vector-store manifest growth: `lancedb_s3` now self-optimizes every `optimize_every_commits` (default 50); older installs can compact manually: stop writers, run `table.optimize(cleanup_older_than=timedelta(0))` (minutes, lossless), then resume.
 - **More than ~10000 memories and `mem list` looks truncated** — Raise `memory.list_top_k` in config.yaml (default 10000), or page through with `mem list --size 50 --page N`.
 
 ## 11. Command Cheatsheet

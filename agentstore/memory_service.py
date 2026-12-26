@@ -43,7 +43,7 @@ _DEDUP_GUARD_PROMPT = (
 # NOTE (pland #31, 2026-11-15): a soft-signal extraction directive (_SOFT_SIGNAL_PROMPT) was
 # tested here and REVERTED after the pre-registered LoCoMo A/B (exp-trait1 vs p4s2) came out
 # negative: open-domain @top-20 -4.2pt (needed +5), overall -1.8pt; trait memories inflated
-# the pool ~30% and diluted fixed top-k retrieval. See docs/developer/benchmark-locomo.md.
+# the pool ~30% and diluted fixed top-k retrieval. See docs/en/developer/benchmark-locomo.md.
 
 
 def _escape_like_literal(value: str) -> str:
@@ -234,7 +234,7 @@ class MemoryService:
                 raise RuntimeError(
                     "Embedder is configured as fastembed but the current installation does not include it "
                     "(legacy portable package or pip track missing extra). "
-                    "See user manual FAQ (docs/user/manual.md) for solutions."
+                    "See user manual FAQ (docs/en/user/manual.md) for solutions."
                 ) from e
             raise
 

@@ -26,7 +26,7 @@ dist/
 
 # benchmark per-question checkpoints (already in the unified results JSON)
 results/**/predicted_*/
-# LoCoMo runtime artifacts (results JSON tens of MB, logs, resume notes; baseline numbers live in docs/developer/benchmark-locomo.md)
+# LoCoMo runtime artifacts (results JSON tens of MB, logs, resume notes; baseline numbers live in docs/en/developer/benchmark-locomo.md)
 results/locomo/
 results/longmemeval/
 

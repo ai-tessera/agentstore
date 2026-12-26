@@ -20,13 +20,18 @@
 
 All errors are JSON `{"detail": "..."}` — never a bare 500 HTML page.
 
-| Code | Meaning                                                           |
-| ---- | ----------------------------------------------------------------- |
-| 400  | Bad request (missing `user_id`, undecodable base64, invalid args) |
-| 404  | Resource not found (memory / session / artifact / doc)            |
-| 409  | Migration gate refuses writes (lock or tombstone active)          |
-| 502  | Upstream LLM gateway failure on an infer write                    |
-| 503  | Sync or consolidation service not running (disabled in config)    |
+| Code | Meaning                                                            |
+| ---- | ------------------------------------------------------------------ |
+| 400  | Bad request (invalid args, undecodable base64, malformed filters)  |
+| 404  | Resource not found (memory / artifact / knowledge doc)             |
+| 409  | Migration gate refuses writes (lock or tombstone active)           |
+| 422  | Missing/invalid required body or query field (FastAPI validation)  |
+| 500  | Internal storage/vector failure not mapped to a more specific code |
+| 502  | Upstream LLM gateway failure on an infer write                     |
+| 503  | Sync or consolidation service not running (disabled in config)     |
+
+Session reads/deletes are idempotent: an unknown session returns `200` with an empty
+message/episode list (or a zero-count delete result), not `404`.
 
 ## 3. Endpoint map
 
@@ -111,7 +116,7 @@ curl -s http://127.0.0.1:8080/v3/memories/add/ -H 'Content-Type: application/jso
 ```
 
 → `{"results": [{"id","memory","score","metadata",...}], "total": N}`.
-`score` is the **fused hybrid score** in [0,1] (vector + BM25 + entity boost) —
+`score` is the **mem0 hybrid score** in [0,1] (semantic + sigmoid-normalized BM25) —
 not raw cosine; see pitfall ⑤.
 
 ### 4.3 `POST /sessions/{sid}/messages` — raw session save
@@ -154,11 +159,12 @@ brand-new document version** (old version kept).
    precedence when both are present). Paged responses are served store-side when
    the backend supports it (lancedb_s3) and return **store-native order** (no
    `created_at` sort); the non-paged path keeps the legacy ascending sort.
-5. **Search scores are fused hybrid scores** — additive fusion
-   `(semantic + sigmoid-normalized BM25 + 0.5·entity boost) / max_possible`
-   (divisor 1.0/1.5/2.0/2.5 by active signals), not raw cosine. A 0.44 hit can
-   be the right answer; compare relative order, not absolute thresholds.
-   Disable via `vector_store.lancedb_s3.hybrid: false`.
+5. **Search scores are mem0 hybrid scores** — mem0 fuses the semantic score
+   with a sigmoid-normalized BM25 keyword leg; profile pages are appended in a
+   separate channel and do not compete with facts. Scores are not raw cosine.
+   A 0.44 hit can be the right answer; compare relative order, not absolute
+   thresholds. Disable the keyword leg via
+   `vector_store.lancedb_s3.hybrid: false`.
 6. **`GET /v1/event/{id}/` is a stub** that always returns `completed` — writes
    are synchronous, there is no async event queue.
 7. **`user_id` is required everywhere** — for search/list it may come from the

@@ -4,7 +4,7 @@
 
 ## 1. What It Is
 
-AgentStore is **Memory-as-a-Service for AI agents**: agent memories, sessions, and artifacts are persisted to **your own object storage bucket** (data sovereignty), delivered through four surfaces — the `agentstore` CLI, a REST API, an MCP server, and an OpenCode plugin. The key design constraint: **object storage is the only persistence layer** (no external database, no local vector server — LanceDB reads/writes S3 directly).
+AgentStore is **Memory-as-a-Service for AI agents**: agent memories, sessions, and artifacts are persisted to **your own object storage bucket** (data sovereignty), delivered through four surfaces — the `agentstore` CLI, a REST API, an MCP server, and an OpenCode plugin. The key design constraint: **object storage is the authoritative persistence layer** (no external database). Local state is disposable: a default-on LanceDB read mirror at `~/.agentstore/vector-mirror` caches remote versions, and mem0's SQLite history is relocated to `~/.agentstore/history.db` as per-node audit state.
 
 ## 2. Process Topology
 
@@ -26,7 +26,7 @@ flowchart LR
     end
     subgraph STORE["Your Object Storage"]
         S3[("General bucket<br/>MinIO/EOS/S3-compatible")]
-        VEC[("Vector backend<br/>lancedb_s3 default / mobilecloud / AWS / aliyun")]
+        VEC[("Vector backend<br/>lancedb_s3 default / mobilecloud / AWS / aliyun / qdrant")]
     end
     ST --> S3
     MEM0 --> VS --> VEC
@@ -51,13 +51,15 @@ flowchart LR
     end
     subgraph OFF["Offline distillation (idle windows)"]
         S["sync: sessions/{uid}/{sid}/export.json"]
-        E["_episodes_pass: type=episode"]
+        E["_consolidate_one: type=episode"]
         R["_rules_pass: type=rule, from episodes"]
         D["_directives_pass: type=rule, from auto_capture"]
+        PR["_profiles_pass: type=profile"]
         T["_tasks_pass: type=task"]
         S --> E --> R
         P1 --> D
         P2 --> D
+        S --> PR
         S --> T
     end
     subgraph INJ["Injection (later sessions)"]
@@ -65,12 +67,13 @@ flowchart LR
         I2["deterministic channel: GET /tasks/active?scene="]
         I3["every-5 save reminder; remember/recall trigger nudges"]
     end
-    P1 --> V[("unified vectors: embedding + sigmoid-normalized BM25 + entity boost, additive fusion")]
+    P1 --> V[("unified vectors: mem0 semantic + sigmoid-normalized BM25 hybrid; profiles appended separately")]
     P2 --> V
     P3 --> V
     E --> V
     R --> V
     D --> V
+    PR --> V
     T --> V
     V --> I1
     T --> I2
@@ -78,15 +81,15 @@ flowchart LR
 
 Layer-by-layer transformation — source, stage, and principle:
 
-| Layer       | `type`         | Transformation source                                                                                         | Stage                                           | Principle                                                                                                                                                                                                                                                                                                           |
-| ----------- | -------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Raw session | (non-vector)   | OpenCode message stream                                                                                       | real-time sync                                  | no transformation — zero-conversion storage; the `refs` anchor for everything downstream                                                                                                                                                                                                                            |
-| Semantic    | `auto_capture` | user messages buffered by the plugin (whole batch)                                                            | on write (`capture_every` threshold, default 3) | mem0 LLM extracts facts/preferences/decisions from the batch, `infer=true`                                                                                                                                                                                                                                          |
-| Semantic    | `memory`       | `mem add` (user/agent-initiated, `import opencode` history)                                                   | on write                                        | same as above; verbatim mode skips the LLM and stores the original text                                                                                                                                                                                                                                             |
-| Knowledge   | `knowledge`    | `import docs` documents                                                                                       | on write                                        | verbatim chunking by default (zero LLM), or `infer` distillation                                                                                                                                                                                                                                                    |
-| Episode     | `episode`      | full transcript of a finished session (export.json — **not** semantic memories!)                              | consolidation idle window                       | LLM reviews the whole session → goal/outcome/lesson; hash + `prompt_version` idempotency                                                                                                                                                                                                                            |
-| Rule        | `rule`         | episode clusters (cross-episode commonality) **and** auto_capture clusters (cross-session user work patterns) | right after the episodes pass                   | embedding clustering → three deterministic gates (same scene / mutual neighbors / rare anchor 4-gram overlap, DF≤max(min_cluster, 5%·N)) → at most 1 LLM generalization per cluster; merges with unchanged fingerprints run zero-LLM. auto_capture clusters use `DIRECTIVE_PROMPT` and require ≥2 distinct sessions |
-| Task card   | `task`         | interrupted sessions (unfinished todo + 30-min silence)                                                       | tasks pass                                      | `goal`/`current_step` required; `pending` read from todo.json deterministically (zero LLM); card auto-deleted on completion                                                                                                                                                                                         |
+| Layer       | `type`         | Transformation source                                                                                         | Stage                                            | Principle                                                                                                                                                                                                                                                                                                           |
+| ----------- | -------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Raw session | (non-vector)   | OpenCode message stream                                                                                       | real-time sync                                   | no transformation — zero-conversion storage; the `refs` anchor for everything downstream                                                                                                                                                                                                                            |
+| Semantic    | `auto_capture` | user messages buffered by the plugin (whole batch)                                                            | on write (`capture_every` threshold, default 10) | mem0 LLM extracts facts/preferences/decisions from the batch, `infer=true`                                                                                                                                                                                                                                          |
+| Semantic    | `memory`       | `mem add` (user/agent-initiated, `import opencode` history)                                                   | on write                                         | same as above; verbatim mode skips the LLM and stores the original text                                                                                                                                                                                                                                             |
+| Knowledge   | `knowledge`    | `import docs` documents                                                                                       | on write                                         | verbatim chunking by default (zero LLM), or `infer` distillation                                                                                                                                                                                                                                                    |
+| Episode     | `episode`      | full transcript of a finished session (export.json — **not** semantic memories!)                              | consolidation idle window                        | LLM reviews the whole session → goal/outcome/lesson; hash + `prompt_version` idempotency                                                                                                                                                                                                                            |
+| Rule        | `rule`         | episode clusters (cross-episode commonality) **and** auto_capture clusters (cross-session user work patterns) | right after the episodes pass                    | embedding clustering → three deterministic gates (same scene / mutual neighbors / rare anchor 4-gram overlap, DF≤max(min_cluster, 5%·N)) → at most 1 LLM generalization per cluster; merges with unchanged fingerprints run zero-LLM. auto_capture clusters use `DIRECTIVE_PROMPT` and require ≥2 distinct sessions |
+| Task card   | `task`         | interrupted sessions (unfinished todo + 30-min silence)                                                       | tasks pass                                       | `goal`/`current_step` required; `pending` read from todo.json deterministically (zero LLM); card auto-deleted on completion                                                                                                                                                                                         |
 
 Key structural fact: **episodes are distilled from the session transcript, not from
 semantic memories** — `auto_capture` and episodes are two parallel distillation
@@ -102,7 +105,7 @@ Cross-cutting facts that do not belong to any single module:
 - **Auto-capture internals** (`plugins/opencode/opencode-mem0.ts`):
   `extractUserText` keeps non-synthetic text parts, `<10` chars skipped;
   `flushCapture` fires when the buffer reaches `loadCaptureEvery()`
-  (`~/.mem0/settings.json` `capture_every`, default 3, read fresh per check) and
+  (`~/.mem0/settings.json` `capture_every`, default 10, read fresh per check) and
   on `experimental.session.compacting` (`flush_reason` recorded); fire-and-forget
   with silent catch — service downtime never blocks chat.
 - **Re-distillation**: `_pending_sessions` compares session `updated` timestamps
@@ -111,12 +114,12 @@ Cross-cutting facts that do not belong to any single module:
   design trade-off), then re-reads the full transcript and writes fresh ones.
 - **Recall**: one unified vector collection for all `type`s; the semantic
   injection channel is type-agnostic (rules surface with `[Rule]`/`[Pitfall Rule]`/`[Troubleshooting Rule]`
-  prefixes rendered by the plugin), while task cards bypass search entirely via
+  prefixes baked into the stored text by `compose_rule_text`), while task cards bypass search entirely via
   the deterministic `scene` channel.
 
 ### 3.1 MemoryService (`agentstore/memory_service.py`)
 
-Unified facade (22 methods) over the mem0 engine:
+Unified facade over the mem0 engine:
 
 - **Identity normalization**: one canonical namespace (`identity.user_id`); other user_ids are normalized with `metadata.origin_user_id` preserved.
 - **Dual-track recall**: recall lean (raw plugin-captured messages at `recall/{uid}/{sid}/messages.json`) and full session backups (sync's export.json); `get_session_history` reads recall → sessions in order.
@@ -141,15 +144,15 @@ Unified facade (22 methods) over the mem0 engine:
 ### 3.4 Vector Backends (`agentstore/vector_stores/`)
 
 - **capabilities.py declaration table**: per-backend limits (topK, metadata constraints, distance metrics), validated at startup; out-of-range requests degrade gracefully (topK clamp, metadata packing/truncation).
-- **Four backends**: `lancedb_s3` (default; LanceDB on S3, prefix isolation, recall-amplified filtering, `keyword_search` BM25 leg via auto-created FTS index on `payload_json` — ICU tokenizer for CJK — feeding mem0's hybrid fusion, graceful degradation; `list()` projects away the vector column via `.select()` on the empty query builder so full-pool scans read only `id`+`payload_json` (production 2026-12-03: 2.46GB → ~20MB per scan on a 21MB table; full-column fallback if `.select()` is unsupported); a one-shot open-time optimize fires when `table.stats()` fragment count exceeds `optimize_on_open_fragments` (default 20) so long-idle devices recover from uncompacted fragments without waiting for the 50-commit cadence), `mobilecloud` (topK≤30, metadata ≤10 keys/≤2048B), `s3_vectors` (AWS, mem0 built-in passthrough), `aliyun_oss_vectors` (REST + OSS4 signing, topK≤500, mock-level).
+- **Five backends**: `lancedb_s3` (default; LanceDB on S3, prefix isolation, recall-amplified filtering, `keyword_search` BM25 leg via auto-created FTS index on `payload_json` — ICU tokenizer for CJK — feeding mem0's hybrid fusion, graceful degradation; `list()` projects away the vector column via `.select()` on the empty query builder so full-pool scans read only `id`+`payload_json` (production 2026-12-03: 2.46GB → ~20MB per scan on a 21MB table; full-column fallback if `.select()` is unsupported); a one-shot open-time optimize fires when `table.stats()` fragment count exceeds `optimize_on_open_fragments` (default 20) so long-idle devices recover from uncompacted fragments without waiting for the 50-commit cadence), `mobilecloud` (topK≤30, metadata ≤10 keys/≤2048B), `s3_vectors` (AWS, mem0 built-in passthrough), `aliyun_oss_vectors` (REST + OSS4 signing, topK≤500, mock-level), `qdrant` (local embedded backend for tests/dev; no vector-bucket semantics).
 - **Registration**: memory_service lazily registers providers into mem0's VectorStoreFactory; the embedder identity guardrail lives at the service layer across all backends.
 
 ### 3.5 Session Backup (`agentstore/sync_service.py`)
 
 Background poller backing agent sessions up to the bucket (cross-device restore):
 
-- **Multi-agent serve polling**: the `sync.targets` list in config drives polling — each target is `{url, agent, directory}`. The `sync_targets` property normalizes the list with backward compatibility to the legacy `sync.opencode_url` field. Any agent exposing the opencode REST protocol (`/project`, `/session`, `/session/{id}/message`, etc.) can be a target; opencode and zl are tested.
-- **Three-tier serve autonomy per target**: probe configured URL → scan 4097–4105 (other targets' configured ports excluded — never adopt) → **bootstrap a long-running serve** for the target agent (opencode or zl CLI) → exponential backoff on total failure (30s→10m cap, auto-resume). Probes verify identity via `/global/health` **plus** the `/path` state-directory app name (opencode-family forks like zl return identical health payloads — healthy-only probing once accepted a cross-wired target). A localhost target bootstraps on its **configured port** only (a busy configured port means refuse-and-warn, never silently rebind elsewhere — dynamic scanning once let one agent occupy another target's URL). The CLI binary is resolved via PATH with fallback to `~/.opencode/bin`, `~/.zhanlu/bin`, `~/.local/bin`, `~/bin` (systemd units often carry a minimal PATH). Only ever stops its own (local pid record `~/.agentstore/opencode-serve{-idx}.json` + agent+serve cmdline re-verification against pid reuse; reclaimed on agentstore stop; self-heals if killed; zombie children reaped every poll round).
+- **Multi-agent serve polling**: the `sync.targets` list in config drives polling — each target is either `{url, agent, directory}` (serve target) or `{type: filesystem, path, agent}` (Codex rollout import). The `sync_targets` property normalizes the list with backward compatibility to the legacy `sync.opencode_url` field. Any agent exposing the opencode REST protocol (`/project`, `/session`, `/session/{id}/message`, etc.) can be a target; opencode and zl are tested.
+- **Three-tier serve autonomy per target**: probe configured URL → bootstrap scan 4096–4105 (other targets' configured ports excluded — never adopt) → **bootstrap a long-running serve** for the target agent (opencode or zl CLI) → exponential backoff on total failure (30s→10m cap, auto-resume). Probes verify identity via `/global/health` **plus** the `/path` state-directory app name (opencode-family forks like zl return identical health payloads — healthy-only probing once accepted a cross-wired target). A localhost target bootstraps on its **configured port** only (a busy configured port means refuse-and-warn, never silently rebind elsewhere — dynamic scanning once let one agent occupy another target's URL). The CLI binary is resolved via PATH with fallback to `~/.opencode/bin`, `~/.zhanlu/bin`, `~/.local/bin`, `~/bin` (systemd units often carry a minimal PATH). Only ever stops its own (local pid record `~/.agentstore/opencode-serve{-idx}.json` + agent+serve cmdline re-verification against pid reuse; reclaimed on agentstore stop; self-heals if killed; zombie children reaped every poll round).
 - **Directory discovery**: `sync.directory: auto` lists all projects via `GET /project` and syncs each; single-directory mode also supported.
 - **Incremental per-target cursor**: `sync/cursor-{idx}.json` (idx=0 → `cursor.json` for backward compat) tracks per-session `updated` timestamp + `project_id` (git project identity, unique across devices) + `directory` + message count + checkpoint `seq` + per-message content `hashes` + `snapshot_at`; export info carries `source_agent` (opencode / zl, used by restore for CLI routing).
 - **Checkpoint+delta transcript layout**: `sessions/{uid}/{sid}/` holds `export.json` (checkpoint — full opencode-export-isomorphic snapshot, zero-conversion restore), `meta.json` (`{checkpoint_seq}`), `info.json` (session info overlay, KB-scale, refreshed on delta flushes), and `deltas/{seq:08d}-{msgid}.json` (per-message deltas, latest-wins per msgid), plus todo/diff mirrors. Active rounds flush only hash-changed messages as deltas; a full checkpoint rewrite fires only when the session has been quiet for `sync.export_quiet_seconds` (default 120s) or the last checkpoint exceeds `sync.export_max_staleness_seconds` (default 1800s — bounds backup lag for never-settling sessions; `quiet_seconds=0` restores legacy every-change behavior). A checkpoint write stores export.json + meta.json, then deletes superseded deltas (per-object, non-transactional — a died-mid-write meta.json conservatively keeps newer deltas). All readers assemble checkpoint→deltas→info overlay via `session_export.assemble` (session API, export CLI, consolidation, `get_session_history`).
@@ -161,12 +164,12 @@ Idle-time distillation of sessions into structured experience:
 
 - **Distillation flow**: Session → Episode (goal/outcome/lesson) → Rule (cross-episode generalizations **and** cross-session work-pattern directives); plus an independent Session → Task branch (resumption cards for interrupted work — detected from session activity/todo state, **not** derived from rules).
 - **Distributed coordination**: per-session locks (`consolidation/locks/{sid}.json`, S3 conditional writes, TTL 600s with crash takeover), state.json CAS merge writes (multi-device safe), in-process asyncio.Lock serializing manual/idle paths.
-- **Passes**: `_episodes_pass` (LLM review of new sessions), `_rules_pass` (episode→rule: three polarities positive/warning/recovery; three deterministic gates against topic-blobbing — same-scene, mutual-neighbor, rare anchor 4-gram overlap; fingerprint idempotency, zero-LLM merges), `_directives_pass` (auto_capture→rule: clusters recurring user work patterns from `type=auto_capture` memories across ≥2 sessions; uses `DIRECTIVE_PROMPT` for LLM grouping + generalization; source=`consolidation-directive`; member-overlap ≥ max(3, 60%) absorption reuses existing entries against synonym re-generalization, raw cluster fingerprints recorded in `alias_fps` for idempotency; gated on an `auto_capture` counter maintained exactly like the rules gate's episode counter — see below), `_tasks_pass` (interruption detection via 30-min idle + unfinished todo → resumption card; auto-delete on completion).
-- **Counter-gated pool fetches**: both the rules gate and the directives gate estimate growth via maintained per-device counters (`ep_count_by_device`, `ac_count_by_device`). The episode counter is fed by the episodes-phase inline fold (each pass adds its own `created` count) plus the `register_episode_delta_hook` delete hook fired by `MemoryService`; the auto_capture counter is fed by `register_auto_capture_delta_hook`, fired by `MemoryService` on auto_capture writes (add-path increment from the request-metadata type) and deletes (pre-delete probe). A periodic `count_rows` predicate-pushdown recount self-corrects drift and initializes old state files; the full pool is fetched only when `est - baseline >= min_cluster`, and the baseline advances only when a pass actually executes. An idle round with closed gates performs **zero** pool scans.
+- **Passes**: `_consolidate_one` (LLM review of one session → episodes), `_rules_pass` (episode→rule: three polarities positive/warning/recovery; three deterministic gates against topic-blobbing — same-scene, mutual-neighbor, rare anchor 4-gram overlap; fingerprint idempotency, zero-LLM merges), `_directives_pass` (auto_capture→rule: clusters recurring user work patterns from `type=auto_capture` memories across ≥2 sessions; uses `DIRECTIVE_PROMPT` for LLM grouping + generalization; source=`consolidation-directive`; member-overlap ≥ max(3, 60%) absorption reuses existing entries against synonym re-generalization, raw cluster fingerprints recorded in `alias_fps` for idempotency; gated on an `auto_capture` counter maintained exactly like the rules gate's episode counter — see below), `_tasks_pass` (interruption detection via 30-min idle + unfinished todo → resumption card; auto-delete on completion), and `_profiles_pass` (entity persona pages from accumulated facts; default off).
+- **Counter-gated pool fetches**: both the rules gate and the directives gate estimate growth via maintained per-device counters (`ep_count_by_device`, `ac_count_by_device`). The episode counter is fed by the per-session consolidation fold (each pass adds its own `created` count) plus the `register_episode_delta_hook` delete hook fired by `MemoryService`; the auto_capture counter is fed by `register_auto_capture_delta_hook`, fired by `MemoryService` on auto_capture writes (add-path increment from the request-metadata type) and deletes (pre-delete probe). A periodic `count_rows` predicate-pushdown recount self-corrects drift and initializes old state files; the full pool is fetched only when `est - baseline >= min_cluster`, and the baseline advances only when a pass actually executes. An idle round with closed gates performs **zero** pool scans.
 - **Tasks fingerprint pre-check**: `_tasks_pass` records `cursor_updated` (the sync cursor's per-session `updated` timestamp) alongside each terminal outcome (`no_todo` marker, completion `done`, snapshot success); sessions whose cursor has not moved since the last evaluation are skipped **before** acquiring the distributed lock, eliminating the ~570 lock `open+remove` ops/round that idle churn previously produced against the 190-session sync cursor. `in_progress` cards are never skipped; failures never record a fingerprint.
 - **Idle-loop exponential backoff**: consecutive rounds with no work grow the sleep interval exponentially (`interval·2^streak`, capped at `consolidation.idle_backoff_max_seconds`, default 600s); any sync-cursor activity change resets the streak at loop level, so active periods keep the base interval.
 - **Rule rewrite semantics**: a grown cluster rewrites its rule (delete old vector entry, re-add with merged refs — zero LLM). Retired state fingerprints are marked `status=superseded` (+`superseded_by`), never key-deleted, because the CAS merge-write is union semantics and only key **values** propagate (same pattern as task `done` markers); a delete failure is fail-closed (no re-add, donor kept for next round) so duplicate rule copies cannot accumulate. State entries are **slim** (`{rule_id, member_ids, prompt_version, polarity, created_at}` plus lazily-added `status`/`superseded_by`/`alias_fps`) — the donor's `text`/`topic`/`refs` are re-fetched from mem0 by `rule_id` before any destructive step (re-fetch failure defers the merge, fail-closed). Rules entries persist in the split file `consolidation/rules-state.json` via union CAS; the main `state.json` writes `rules: {}` (preserving entries an old-version device wrote between our load and CAS — they are drained on the next round) once the split lands, and `_load_state` perpetually re-drains the legacy main `rules` key (old-version devices may re-populate it) with the split copy winning on fingerprint collision. On downgrade (new wiped `rules: {}`, old device loads), the old device re-registers existing rules via store dedup — churn, no duplicates. `agentstore consolidate gc` prunes superseded/404-dangling state entries via an independent CAS read-modify-write on **both** state files (dry-run by default).
-- **Circuit breaker**: consecutive LLM failures pause the service; auto-recovers.
+- **Retry cap**: each session gets at most `max_retries=3`; permanently failed sessions stay retryable via `POST /consolidate/retry`.
 - **LLM egress redaction (optional, default off)**: `consolidation.redaction.enabled` masks credentials in LLM-bound prompts with typed placeholders (8 ordered classes in `agentstore/redaction.py`: private keys / URL credentials / cookies / bearer+JWT / API keys / emails / long numbers / high-entropy IDs); storage stays verbatim. For deployments where the consolidation LLM is outside the agent's trust domain.
 
 ### 3.7 Knowledge Memory (`agentstore/knowledge.py`)
@@ -182,13 +185,13 @@ Document RAG: **verbatim chunking by default** (infer=False, zero-LLM, free to i
 
 ### 3.9 REST Gateway (`api_server.py`, 36 endpoints)
 
-User-facing endpoint reference with curl examples and pitfalls: [`docs/user/api.md`](../user/api.md). `/docs` serves Swagger UI from vendored assets (`agentstore/static/swagger-ui/`, no CDN dependency); `/redoc` disabled.
+User-facing endpoint reference with curl examples and pitfalls: [`docs/en/user/api.md`](../user/api.md). `/docs` serves Swagger UI from vendored assets (`agentstore/static/swagger-ui/`, no CDN dependency); `/redoc` disabled.
 
-- **Mem0 v3-compatible subset**: `POST /v3/memories/{,/add/,/search/}`, `GET/PUT/DELETE /v1/memories/{id}`, `/v1/memories/{id}/history/`, `/v1/ping/`, `/v1/event/{event_id}/` (async receipts).
+- **Mem0 v3-compatible subset**: `POST /v3/memories/{,/add/,/search/}`, `GET/PUT/DELETE /v1/memories/{id}`, `DELETE /v1/memories/` (wipe-all), `/v1/memories/{id}/history/`, `/v1/entities/`, `/v1/ping/`, `/v1/event/{event_id}/` (async receipts).
 - **Sessions**: `GET /sessions`, `/sessions/{sid}` (recall→sessions fallback), `DELETE /sessions/{sid}` (cascade: memories/objects/cursors), `/sessions/{sid}/episodes`, `POST /sessions/{sid}/messages` (importer path; optional `session_created_at`/`session_updated_at` carry source-side real times so import time is not recorded as session creation time).
 - **Backup**: `POST /backups` (CLI exposes as `agentstore backup`), `GET /backups`, `GET /backups/{sid}`; restore: `POST /sessions/restore` (with projectID matching/path remapping/message-count protection).
 - **Knowledge/Artifacts**: `POST /knowledge/docs`, `GET /knowledge/docs{,/content}`; `POST /artifacts{,/upload}`, `GET /artifacts{,/{id},/{id}/content}`, `DELETE /artifacts/{id}` (O(1) `_index` pointer resolution; multipart direct-to-S3, no base64 bloat; delete does not cascade).
-- **Governance**: `GET /consolidate/status` (with live progress), `POST /consolidate/trigger` (async trigger), `GET /tasks/active`, `GET /health`.
+- **Governance**: `GET /consolidate/status` (with live progress), `POST /consolidate/trigger` (async trigger), `POST /consolidate/retry`, `POST /consolidate/gc`, `GET /tasks/active`, `GET /health`, `GET /usage`.
 - MCP mounted at `/mcp` (streamable HTTP); upstream errors become 502+JSON (never bare 500s); migration gate returns 409.
 
 ### 3.10 MCP Server (`mcp_server.py`)
@@ -197,34 +200,34 @@ User-facing endpoint reference with curl examples and pitfalls: [`docs/user/api.
 
 ### 3.11 CLI (`agentstore_cli/`)
 
-- **Groups**: `mem`, `art`, `knowledge`, `import` (opencode/zl/codex/docs), `consolidate`, `migrate`, `session`, `backup`, `service`, `kmem`, `plugin`, plus `usage`/`doctor`/`setup`/`uninstall`/`restore`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`.
+- **Groups**: `mem`, `embedder`, `art`, `knowledge`, `import` (opencode/zl/codex/docs), `consolidate`, `migrate`, `session`, `service`, `kmem`, `plugin`, plus plain commands `backup`/`restore`/`usage`/`doctor`/`setup`/`uninstall`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`.
 - **daemon.py**: daemon lifecycle (pid/port/log files), credential merging, three-tier `stop` (pid → refuse-to-kill-systemd → port reverse-lookup fallback), `status` port fallback, MCP URL drift self-heal on start.
-- **client.py**: thin REST client; URL resolution chain (`--url` > `$AGENTSTORE_URL` > port file > 8080); 600s LLM timeout.
+- **client.py**: thin REST client; URL resolution chain (`--url` > `$AGENTSTORE_URL` > port file > 8080); default 30s request timeout; inference-heavy commands opt into 600s.
 
 ### 3.12 OpenCode Plugin (`plugins/opencode/opencode-mem0.ts`, TypeScript)
 
-- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 3, `~/.mem0/settings.json`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves artifact copies otherwise; `tool.execute.before` blocks writes to MEMORY.md.
+- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 10, `~/.mem0/settings.json`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves artifact copies otherwise; `tool.execute.before` blocks writes to MEMORY.md.
 - **Injection**: first-message system context (memory count, top memories, three rule prefixes, interrupted tasks, scope guidance); transform hook is idempotent.
 - **Robustness**: silent degradation when the service is unreachable; port resolution `$AGENTSTORE_URL` > port file > 8080.
 - No `MEM0_API_KEY` required (self-hosted semantics; falls back to an `agentstore-local` placeholder).
 
 ## 4. Bucket Data Layout
 
-| Prefix                                  | Content                                                                                                               | Writer                   |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `recall/{uid}/{sid}/messages.json`      | raw plugin-captured messages                                                                                          | api_server (plugin POST) |
-| `sessions/{uid}/{sid}/`                 | `export.json` checkpoint + `meta.json` + `info.json` + `deltas/` (+todo/diff) — full session backups (restore source) | sync_service             |
-| `sync/cursor.json`                      | sync cursor (updated/project_id/directory/count/seq/hashes/snapshot_at)                                               | sync_service             |
-| `knowledge/{uid}/…`                     | knowledge originals + `_index` pointers                                                                               | knowledge                |
-| `artifacts/…`                           | artifact files + `_index`                                                                                             | api_server               |
-| `vectors/` + `vectors/_meta.json`       | lancedb tables + embedder identity (per-backend)                                                                      | mem0/vector_stores       |
-| `consolidation/{state,locks,episodes}/` | distiller state machine / locks / episodes                                                                            | consolidation_service    |
-| `migration/{lock.json,migrated.json}`   | migration lock / tombstone                                                                                            | migrate_service          |
-| unified vector collection (`type=…`)    | session memories / episodes / rules / tasks / knowledge in one table                                                  | mem0                     |
+| Prefix                                               | Content                                                                                                               | Writer                   |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `recall/{uid}/{sid}/messages.json`                   | raw plugin-captured messages                                                                                          | api_server (plugin POST) |
+| `sessions/{uid}/{sid}/`                              | `export.json` checkpoint + `meta.json` + `info.json` + `deltas/` (+todo/diff) — full session backups (restore source) | sync_service             |
+| `sync/cursor.json`                                   | sync cursor (updated/project_id/directory/count/seq/hashes/snapshot_at)                                               | sync_service             |
+| `knowledge/{uid}/…`                                  | knowledge originals + `_index` pointers                                                                               | knowledge                |
+| `artifacts/…`                                        | artifact files + `_index`                                                                                             | api_server               |
+| `vectors/` + `vectors/_meta.json`                    | lancedb tables + embedder identity (per-backend)                                                                      | mem0/vector_stores       |
+| `consolidation/{state.json,rules-state.json,locks/}` | distiller state machine / split rules state / per-session locks (episodes live in the vector collection)              | consolidation_service    |
+| `migration/{lock.json,migrated.json}`                | migration lock / tombstone                                                                                            | migrate_service          |
+| unified vector collection (`type=…`)                 | session memories / episodes / rules / tasks / knowledge in one table                                                  | mem0                     |
 
 ## 5. Key Design Decisions
 
-1. **Object storage as the only persistence layer**: zero external databases, full data sovereignty; the cost is consistency must be rebuilt with conditional writes/CAS/locks (encapsulated in the storage layer).
+1. **Object storage as the authoritative persistence layer**: zero external databases, full data sovereignty; local mirror/history state is disposable. The cost is consistency must be rebuilt with conditional writes/CAS/locks (encapsulated in the storage layer).
 2. **Five-layer memory model**: Session (recall lean, full fidelity) / Semantic (LLM-distilled) / Knowledge (verbatim default) / Rule (three polarities, deterministic gates) / Task (resumption cards) — progressively distilled, independently recallable.
 3. **Determinism first**: rule generation, task cards, and dedup are deterministic (anchor-ngram overlap, fingerprint hashes, todo.json reads); LLMs are used only for semantic distillation — controllable cost, reproducible results.
 4. **Zero-config convergence**: sync's three-tier autonomy, `directory: auto`, `opencode_url` hidden behind defaults — the only user decision left is `sync.enabled`.

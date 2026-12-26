@@ -1,7 +1,7 @@
 """Codex rollout JSONL read-side normalization (server package).
 
 Rollout files are stored VERBATIM on S3 (sync filesystem target); this module converts
-them at read time into the shapes consumers expect (per docs/developer/codex-support.md
+them at read time into the shapes consumers expect (per docs/en/developer/codex-support.md
 §7.5: native storage, read-side normalization):
 
 - read_rollout_meta: cheap session_meta extraction (sync cursor, upload validation)

@@ -11,17 +11,19 @@ reasoning-model gateway rejects). All benchmark data lives under isolated bucket
 
 ## 0. Run isolation (read before any experiment)
 
-**AgentStore is single-user: `user_id` does NOT isolate anything.** The service normalizes every
-`user_id` to the canonical identity (`identity.user_id`, default `default`; raw id kept only in
-`metadata.origin_user_id`) — verified: a search/list with a nonsense `user_id` returns the whole
-pool. The harness's `locomo_{conv}_{run}` namespaces therefore share ONE pool per bucket, and
-re-ingesting into the same bucket **mixes old and new extractions and voids the A/B**.
+**`user_id` does NOT isolate benchmark conversations.** The service normalizes every `user_id`
+to the canonical identity (`identity.user_id`, default `default`; raw id kept only in
+`metadata.origin_user_id`). Isolation comes from `app_id`: the shim maps each harness
+`user_id` to `app_id=locomo_{conv}_{run}` (and `longmemeval_{qid}_{run}`), and the ingest/search
+paths filter by that `app_id`. Re-ingesting the **same run_id** into the same bucket mixes old
+and new extractions and voids the A/B; a new `run_id` is a clean namespace.
 
 Protocol (L0, zero code):
 
-- **Every experiment run gets its own bucket prefixes + port.** Copy `.test/prefix-verify/config.yaml`,
-  change `prefix` and `lancedb_s3.s3_uri` (e.g. `benchmark-exp2/`, `benchmark-vectors-exp2/`), start
-  a dedicated instance (e.g. 9529), and point `run_all.sh` at it:
+- **Every experiment run gets its own bucket prefixes + port.** Create `.test/prefix-verify/config.yaml`
+  (gitignored; start from `agentstore_cli/templates/config.yaml`), set `storage.s3.prefix` and
+  `vector_store.lancedb_s3.s3_uri` (e.g. `benchmark-exp2/`, `benchmark-vectors-exp2/`), start a
+  dedicated instance (e.g. 9529), and point `run_all.sh` at it:
   `BENCH_CONFIG=.test/prefix-exp2/config.yaml BENCH_PORT=9529 ./scripts/benchmark/run_all.sh exp2`
   (both are env-overridable).
 - **Profile-layer arms**: dedicated config template under `.test/` —
@@ -29,16 +31,15 @@ Protocol (L0, zero code):
   disabled, `profiles.enabled: true`), `memory.include_profiles: true`. Run order differs from flat
   arms: full ingest → `curl -X POST :PORT/consolidate/trigger` (persona pages generated) → THEN the
   harness. Pages regenerate only when an entity's supporting-memory fingerprint changes.
-- **Whole-pool condition**: within one run, all 10 conversations still share the pool — identical
-  conditions for both arms keeps A/B comparisons valid, and scores are conservative (harder than
-  mem0's per-user isolation). The baseline pool was verified to contain exactly its own 10
-  conversations (fresh bucket, no earlier objects), so the committed baseline is sound.
+- **Per-conversation isolation**: within one run, each conversation has its own `app_id`
+  namespace; both arms see identical conditions, so A/B comparisons remain valid. Persona
+  profile pages inherit the same `app_id` scope.
 - **Never re-ingest into a baseline bucket.** Checkpoints are per run-id AND per bucket: a checkpoint
   written against bucket X must never be reused against bucket Y (delete stale `_ingestion_*.json`
   when in doubt).
-- Persona attribution survives pooling for LoCoMo (two-person dialogues carry names in text; the baseline pool
-  scan showed 0% generic "User …" memories). Name-less "User …" facts are correct only for genuine
-  user↔assistant sources (LongMemEval, real OpenCode usage).
+- Persona attribution survives per-conversation isolation for LoCoMo (two-person dialogues carry
+  names in text). Name-less "User …" facts are correct only for genuine user↔assistant sources
+  (LongMemEval, real OpenCode usage).
 
 ## 1. One-time preparation
 
@@ -60,7 +61,7 @@ git clone https://github.com/mem0ai/memory-benchmarks.git repos/memory-benchmark
 curl -L -o repos/memory-benchmarks/datasets/locomo/locomo10.json \
   https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
 
-# LongMemEval (~277 MB, 500 questions) — or let the harness auto-download on first run
+# LongMemEval (500 questions) — or let the harness auto-download on first run
 curl -L -o repos/memory-benchmarks/datasets/longmemeval/longmemeval_s_cleaned.json \
   https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json
 
@@ -73,11 +74,11 @@ machine with VPN access, or `source ~/.proxy` before curl if such a proxy file e
 
 ### 1.3 Bench instance (isolated, port 9528)
 
-Config: `.test/prefix-verify/config.yaml` (gitignored). Key points:
+Config: `.test/prefix-verify/config.yaml` (gitignored; create it from `agentstore_cli/templates/config.yaml`). Key points:
 
 - **Literal storage credentials** — the daemon credential chain prefers `~/.agentstore/exports` over
   shell env; a config referencing env vars picks up the WRONG values when daemonized.
-- `vectors.prefix: benchmark-vectors`, `sync.prefix: benchmark/` — isolation from production data.
+- `storage.s3.prefix: benchmark/` and an isolated `vector_store.lancedb_s3.s3_uri` — isolation from production data (the same pair used by `scripts/benchmark/README.md`).
 - e5-large embedder (1024-dim), refinement LLM `max_tokens: 8192` — match the production templates.
 - `sync.enabled: false`, consolidation disabled — benchmark runs must not consolidate.
 - Start (run_all.sh does this automatically, reusing a healthy instance):
@@ -108,8 +109,8 @@ nohup ./scripts/benchmark/run_all.sh <run_id> > results/locomo/<run_id>.log 2>&1
   --dataset-path "${PWD}/repos/memory-benchmarks/datasets/longmemeval/smoke6.json" --all-questions
 
 # Compare any run against the baseline
-.venv/bin/python3 scripts/benchmark/compare.py results/locomo/<run_id>            # vs the recorded baseline (run_all.sh default)
-.venv/bin/python3 scripts/benchmark/compare.py results/locomo/<a> results/locomo/<b>
+.venv/bin/python3 scripts/benchmark/compare.py results/locomo/<run_id>            # summary only
+.venv/bin/python3 scripts/benchmark/compare.py results/locomo/<run_id> results/locomo/p4s2  # delta vs baseline
 ```
 
 Env overrides: `BASELINE_RUN` (default: the recorded baseline run), `BENCH_PORT` (9528), `CONCURRENCY` (16),
@@ -122,8 +123,8 @@ Env overrides: `BASELINE_RUN` (default: the recorded baseline run), `BENCH_PORT`
 
 Three layers, all under `results/<benchmark>/<run_id>/`:
 
-1. Ingestion checkpoints `_ingestion_*.json` (conversation/question level, record the `user_id`
-   used) — re-running skips completed units.
+1. LoCoMo ingestion checkpoints `predicted_<run_id>/_ingestion_*.json` (conversation level,
+   record the `user_id` used) — re-running skips completed units.
 2. Per-question JSONs `predicted_<run_id>/conv*_q*.json` — retrieval + answer + judge results;
    re-running skips existing ones.
 3. Unified `locomo_results_*.json` — final export (tens of MB, gitignored; baseline numbers are
@@ -151,7 +152,7 @@ harness ingests sequentially per question, so ingest dominates wall-clock.
 | Phase     | Scope                                                                                                          | Command                                                                       | Est.                                     |
 | --------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------- |
 | 3a smoke  | 6 questions (1/type), truncated to 3 sessions each (~189 turns)                                                | `run_longmemeval.sh lme-smoke --dataset-path .../smoke6.json --all-questions` | ~1 h                                     |
-| 3b subset | 48 questions, stratified `--per-type 8` (seed 42) — **DONE** (top-50 89.6%, record `benchmark-longmemeval.md`) | `run_longmemeval.sh <run_id> --per-type 8`                                    | ~24k turns, ~3 days at `--max-workers 5` |
+| 3b subset | 48 questions, stratified `--per-type 8` (seed 42) — **DONE** (top-50 89.6%, record `benchmark-longmemeval.md`) | `run_longmemeval.sh <run_id> --per-type 8 --max-workers 5`                    | ~24k turns, ~3 days at `--max-workers 5` |
 | 3c full   | `--all-questions` (500)                                                                                        | deferred until refinement is faster/batched                                   | —                                        |
 
 **3b parallelization approach** (for future subset runs): shard questions across K harness processes —

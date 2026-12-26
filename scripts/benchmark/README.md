@@ -1,7 +1,7 @@
 # AgentStore Benchmark Reproduction Guide (Phase 4)
 
 > Canonical preparation & reproduction guide (both LoCoMo and LongMemEval):
-> `docs/developer/benchmark-testing.md`. This README is the quick-reference — read the guide
+> `docs/en/developer/benchmark-testing.md`. This README is the quick-reference — read the guide
 > before your first run.
 
 ## Dataset Download (use a machine with VPN access to pre-download when GitHub/HF is unreachable in mainland China)

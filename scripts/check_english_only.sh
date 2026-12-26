@@ -19,6 +19,7 @@ SCOPE=(
   ":(exclude)docs/"
   ":(exclude)results/"
   ":(exclude).github/"
+  ":(exclude)README_zh.md"
   ":(exclude)repos/"
   ":(exclude)node_modules/"
   ":(exclude).venv/"
@@ -31,7 +32,7 @@ SCOPE=(
 )
 
 # codex-support.md is opted back INTO the gate explicitly (docs/ is otherwise excluded).
-FILES=$( { git ls-files -- "${SCOPE[@]}" 2>/dev/null; echo "docs/developer/codex-support.md"; } | sort -u)
+FILES=$( { git ls-files -- "${SCOPE[@]}" 2>/dev/null; echo "docs/en/developer/codex-support.md"; } | sort -u)
 
 if [[ -z "$FILES" ]]; then
   echo "check_english_only: no tracked files in scope"

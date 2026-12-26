@@ -97,7 +97,7 @@ class SyncService:
 
     Polls agent serve endpoints (api targets: opencode/zl) and filesystem paths
     (filesystem targets: codex rollout JSONL, uploaded verbatim per §7.5 of
-    docs/developer/codex-support.md) and mirrors sessions to object storage.
+    docs/en/developer/codex-support.md) and mirrors sessions to object storage.
     """
 
     def __init__(self, config: AgentStoreConfig, storage, canonical_user_id: str):

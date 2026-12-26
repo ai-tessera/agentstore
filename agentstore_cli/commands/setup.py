@@ -335,7 +335,7 @@ def run(
     if agent == "codex":
         from agentstore_cli.commands import codex_setup
 
-        codex_setup.setup_codex(write=write)
+        codex_setup.setup_codex(write=write, port=selected_port)
         if write:
             cy = _state_dir() / "config.yaml"
             if _embedder_ready(cy, prefetch=prefetch):

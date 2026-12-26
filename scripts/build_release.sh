@@ -42,7 +42,7 @@ cat > "${STAGE}/README.md" << 'EOF'
     # edit ~/.agentstore/exports to fill in bucket AK/SK, then:
     agentstore setup --write && agentstore start && agentstore doctor
 
-See docs/user/manual.md (user manual, available in the repo).
+See docs/en/user/manual.md (user manual, available in the repo).
 EOF
 
 # 4. Package + checksum

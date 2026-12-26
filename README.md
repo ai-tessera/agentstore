@@ -2,6 +2,8 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
+**English** | [Chinese](README_zh.md)
+
 **Memory-as-a-Service for AI agents** — memories, sessions, and artifacts persisted to **your own object storage bucket** (MinIO / EOS / S3-compatible). You own the data; switching machines is a one-command restore.
 
 - **Six memory kinds**: sessions (full fidelity) / memories (manual + auto-captured, LLM-distilled) / knowledge (document RAG) / episodes / rules (auto-generalized) / task cards (resumption)
@@ -79,23 +81,24 @@ methodology and caveats in the linked records). Retrieval width sweet spot for t
 | LoCoMo (1540q)    |  81.7% |  85.5% | 87.2%     |   89.1% | @top-20: single-hop 86.7 - multi-hop 86.2 - temporal 85.7 - **open-domain 72.9 (weakest)**                             |
 | LongMemEval (48q) |  77.1% |  85.4% | **89.6%** |   85.4% | @top-50: assistant/preference/temporal **100%** - user 87.5 - knowledge-update 87.5 - **multi-session 62.5 (weakest)** |
 
-- Records: [LoCoMo baseline](docs/developer/benchmark-locomo.md) - [LongMemEval 48q baseline](docs/developer/benchmark-longmemeval.md)
+- Records: [LoCoMo baseline](docs/en/developer/benchmark-locomo.md) - [LongMemEval 48q baseline](docs/en/developer/benchmark-longmemeval.md)
 - Coverage: scores grade the end-to-end write + retrieval pipeline (level-1 distillation: session messages -> fact memories). The consolidation layer (sessions -> episodes/rules) is **not** covered by these benchmarks -- claims about it require separate validation.
 - Caveat: internal regression baselines -- models/judges/subset differ from vendor-published numbers; not apples-to-apples. LongMemEval arm is a 48-question stratified subset (6 types x 8, seed 42), 48/48 ingested with zero loss.
 
 ## Documentation
 
-| Document                                                            | Content                                         |
-| ------------------------------------------------------------------- | ----------------------------------------------- |
-| [User manual](docs/user/manual.md)                                  | Install / deployment topologies / usage / FAQ   |
-| [REST API reference](docs/user/api.md)                              | 35 endpoints, curl examples, pitfalls (`/docs`) |
-| [Architecture](docs/developer/architecture.md)                      | System design (code-accurate, all subsystems)   |
-| [LoCoMo baseline](docs/developer/benchmark-locomo.md)               | Baseline numbers (top-10: 81.7%)                |
-| [LongMemEval 48q baseline](docs/developer/benchmark-longmemeval.md) | 48-question stratified subset (top-50: 89.6%)   |
-| [Benchmark testing guide](docs/developer/benchmark-testing.md)      | Reproducible prep/run for LoCoMo + LongMemEval  |
-| [Release & packaging](docs/developer/release.md)                    | Maintainer guide                                |
-| [CONTRIBUTING.md](CONTRIBUTING.md)                                  | Two Rules / commit convention / docs discipline |
-| [CHANGELOG.md](CHANGELOG.md)                                        | Release history                                 |
+| Document                                                               | Content                                         |
+| ---------------------------------------------------------------------- | ----------------------------------------------- |
+| [User manual](docs/en/user/manual.md)                                  | Install / deployment topologies / usage / FAQ   |
+| [REST API reference](docs/en/user/api.md)                              | 36 endpoints, curl examples, pitfalls (`/docs`) |
+| [Architecture](docs/en/developer/architecture.md)                      | System design (code-accurate, all subsystems)   |
+| [LoCoMo baseline](docs/en/developer/benchmark-locomo.md)               | Baseline numbers (top-10: 81.7%)                |
+| [LongMemEval 48q baseline](docs/en/developer/benchmark-longmemeval.md) | 48-question stratified subset (top-50: 89.6%)   |
+| [Benchmark testing guide](docs/en/developer/benchmark-testing.md)      | Reproducible prep/run for LoCoMo + LongMemEval  |
+| [Release & packaging](docs/en/developer/release.md)                    | Maintainer guide                                |
+| [Docs index](docs/README.md)                                           | English / Chinese entry point                   |
+| [CONTRIBUTING.md](CONTRIBUTING.md)                                     | Two Rules / commit convention / docs discipline |
+| [CHANGELOG.md](CHANGELOG.md)                                           | Release history                                 |
 
 ## License
 

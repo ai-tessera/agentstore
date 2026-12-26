@@ -9,6 +9,8 @@ MCP tool selection principles (why 10 tools, not mirroring full REST API):
 4. Search-preferred paths go through search_memory (list_sessions/episodes/knowledge content surface already covered)
 """
 
+import importlib.metadata
+
 import pytest
 
 pytestmark = pytest.mark.integration
@@ -26,7 +28,11 @@ class TestMCPServerDefinition:
         assert server.title == "AgentStore"
 
     def test_server_version(self):
-        assert server.version == "0.1.0"
+        try:
+            expected = importlib.metadata.version("agentstore")
+        except importlib.metadata.PackageNotFoundError:
+            expected = "dev"
+        assert server.version == expected
 
     def test_server_description(self):
         assert "memory" in server.description.lower() or "Agent" in server.description

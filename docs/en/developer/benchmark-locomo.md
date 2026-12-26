@@ -1,7 +1,7 @@
 # LoCoMo Baseline
 
 Method: `benchmark-testing.md` (canonical prep/run guide; one-click `./scripts/benchmark/run_all.sh <run_id>`,
-idempotent resume, auto-diff against this baseline). Harness: `repos/memory-benchmarks` via
+idempotent resume; auto-diff when the baseline run artifacts are present). Harness: `repos/memory-benchmarks` via
 `scripts/benchmark/shim_server.py` mem0-OSS adapter. Raw artifacts: `results/locomo/` (gitignored).
 
 ## Setup under test (mirrors the production setup)

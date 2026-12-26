@@ -31,8 +31,10 @@ BENCH_HOME="${BENCH_HOME:-${PWD}/.test/bench-home}"
 BENCH_CONFIG="${BENCH_CONFIG:-${PWD}/.test/prefix-verify/config.yaml}"
 BENCH_PORT="${BENCH_PORT:-9528}"
 BASELINE_RUN="${BASELINE_RUN:-p4s2}"
-# shellcheck disable=SC1091
-source ./exports
+if [[ -f ./exports ]]; then
+  # shellcheck disable=SC1091
+  source ./exports
+fi
 
 # 1. Bench instance (reuse a healthy one; otherwise start)
 if curl -sf "http://127.0.0.1:${BENCH_PORT}/health" > /dev/null 2>&1; then

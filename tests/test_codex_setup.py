@@ -197,6 +197,7 @@ class TestHooks:
         cs.setup_codex(write=True, mcp_url=_URL, config=str(cfg))
         hook = tmp_path / "hook.sh"
         assert hook.exists() and hook.stat().st_mode & 0o111, "script executable"
+        assert "http://127.0.0.1:9527" in hook.read_text(encoding="utf-8")
         text = cfg.read_text(encoding="utf-8")
         assert cs._HOOKS_BEGIN in text and "trusted_hash" in text
         cs.uninstall_codex(write=True)
