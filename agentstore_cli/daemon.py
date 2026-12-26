@@ -6,6 +6,7 @@ State directory: ~/.agentstore/ (agentstore.pid + agentstore.log)
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -62,6 +63,59 @@ def read_port() -> int | None:
 def default_port() -> int:
     """Default port: agentstore.port (last used) > 8080"""
     return read_port() or DEFAULT_PORT
+
+
+def port_available(port: int, host: str = "127.0.0.1") -> bool:
+    """True when ``host:port`` can be bound right now."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+        return True
+    except OSError:
+        return False
+
+
+def find_available_port(start: int = DEFAULT_PORT, span: int = 100) -> int:
+    """First free port in ``start..start+span``; OS-assigned fallback when all are taken."""
+    for port in range(start, start + span):
+        if port_available(port):
+            return port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def select_port(
+    value: str | int | None,
+    *,
+    existing: int | None = None,
+    existing_active: bool = False,
+) -> int:
+    """Resolve an explicit/auto/unspecified service port with availability checks."""
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        if existing is not None and (existing_active or port_available(existing)):
+            return existing
+        preferred = read_port()
+        if preferred and port_available(preferred):
+            return preferred
+        return find_available_port()
+    if value not in (None, ""):
+        try:
+            port = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid port {value!r}; use a number or 'auto'") from exc
+        if port < 1 or port > 65535:
+            raise ValueError(f"port {port} is outside 1..65535")
+        if not port_available(port) and not (existing == port and existing_active):
+            raise ValueError(f"port {port} is already in use; use --port auto or another port")
+        return port
+    if existing is not None and (existing_active or port_available(existing)):
+        return existing
+    preferred = read_port()
+    if preferred and preferred != existing and port_available(preferred):
+        return preferred
+    return find_available_port(DEFAULT_PORT)
 
 
 def _repo_root_if_dev() -> Path | None:
@@ -195,6 +249,24 @@ def is_ready(port: int, timeout: float = 2.0) -> bool:
         return resp.status_code == 200
     except httpx.HTTPError:
         return False
+
+
+def is_agentstore_ready(port: int, timeout: float = 2.0) -> bool:
+    """Readiness check that also verifies the /health identity is AgentStore."""
+    try:
+        resp = httpx.get(f"http://127.0.0.1:{port}/health", timeout=timeout)
+        return resp.status_code == 200 and (resp.json() or {}).get("service") == "agentstore"
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+def wait_agentstore_ready(port: int, timeout: float = 60.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if is_agentstore_ready(port):
+            return True
+        time.sleep(1)
+    return False
 
 
 def start(exports: str | None, config: str | None, port: int) -> int:

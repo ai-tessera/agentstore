@@ -8,6 +8,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - OpenCode plugin: Chinese explicit-memory cues plus a standing preference-capture policy.
 - `GET /v1/entities/`: mem0-compatible `AllUsers` envelope with optional pagination.
+- `agentstore embedder prefetch`: cached/offline-aware fastembed weight download; no-op for custom embedders.
+- `setup --port auto`: free-port selection with dynamic MCP URL and service-port synchronization.
+- `setup` waits for `/health` before reporting readiness; doctor checks fastembed cache completeness.
 
 ### Fixed
 

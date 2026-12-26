@@ -32,6 +32,7 @@ def systemd_ready(monkeypatch):
     monkeypatch.setattr(service, "_systemd_available", lambda: True)
     monkeypatch.setattr(service, "_shim_path", lambda: "/fake/bin/agentstore")
     monkeypatch.setattr(service.daemon, "read_pid", lambda: None)
+    monkeypatch.setattr(service.daemon, "port_available", lambda port: True)
 
 
 def test_unit_text_content():
@@ -153,6 +154,16 @@ def test_upgrade_explicit_port_overrides_existing(fake_home, mock_systemctl, sys
 
     service.install(system=False, port=9527, force=False)
     assert "AGENTSTORE_PORT=9527" in unit.read_text()
+
+
+def test_install_rejects_busy_explicit_port(fake_home, mock_systemctl, systemd_ready, monkeypatch):
+    """P1 precheck: never write a unit pointing at a port owned by another process."""
+    monkeypatch.setattr(service.daemon, "port_available", lambda port: False)
+    monkeypatch.setattr(service, "_is_active", lambda system: False)
+    monkeypatch.setattr(service, "_credentials_ready", lambda: True)
+    with pytest.raises(typer.Exit):
+        service.install(system=False, port=9527, force=False)
+    assert not (fake_home / ".config" / "systemd" / "user" / "agentstore.service").exists()
 
 
 def test_unmarked_unit_refused_without_force(fake_home, mock_systemctl, systemd_ready, monkeypatch, capsys):

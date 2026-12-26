@@ -46,3 +46,31 @@ def test_missing_config_returns_empty(tmp_path):
     st = doctor._llm_settings({}, {})
     assert st["base"] == ""
     assert st["key"] == ""
+
+
+def test_fastembed_cache_check(monkeypatch):
+    from agentstore import fastembed_bootstrap as fb
+
+    monkeypatch.setattr(
+        fb,
+        "model_cache_status",
+        lambda model, cache: {
+            "complete": True,
+            "snapshot": "/cache/snapshot",
+            "cache_dir": "/cache",
+        },
+    )
+    ok = doctor._fastembed_cache_check({"model": "intfloat/multilingual-e5-large"})
+    assert ok["ok"] is True and "/cache/snapshot" in ok["detail"]
+
+    monkeypatch.setattr(
+        fb,
+        "model_cache_status",
+        lambda model, cache: {
+            "complete": False,
+            "snapshot": None,
+            "cache_dir": "/cache",
+        },
+    )
+    bad = doctor._fastembed_cache_check({"model": "intfloat/multilingual-e5-large"})
+    assert bad["ok"] is False and "embedder prefetch" in bad["detail"]

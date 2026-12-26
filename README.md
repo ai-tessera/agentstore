@@ -15,10 +15,17 @@
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64
 ./install.sh                     # zero Python required (bundled runtime)
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
-agentstore setup --write         # wires the OpenCode plugin + installs the auto-start service
-                                 # codex users instead: agentstore setup --agent codex --write
+agentstore embedder prefetch     # fastembed only; skips automatically when cached or using a custom embedder
+agentstore setup --write --port auto  # wires the OpenCode plugin + installs the auto-start service
+                                      # codex users instead: agentstore setup --agent codex --write
 agentstore doctor
 ```
+
+`agentstore embedder prefetch` downloads the fastembed weights once (about 2.3 GB) into
+`~/.cache/agentstore-fastembed`; it is not required when `embedder.provider` is `ollama`,
+`openai`, or another external embedding service. In that case the command is a no-op and `setup`
+continues starting the service normally. If you already have a fastembed cache, point
+`env.FASTEMBED_CACHE_PATH` at it (or pass `--cache-dir`) and the command exits without downloading.
 
 No service manager (containers)? Use `agentstore start && agentstore doctor` instead of `setup --write`.
 

@@ -95,9 +95,29 @@ def _single_snapshot(cache_dir: str, repo_id: str) -> Path | None:
     return revisions[0] if len(revisions) == 1 else None
 
 
+def _cache_snapshot(cache_dir: str, repo_id: str, required: list[str]) -> Path | None:
+    """Return a complete snapshot, preferring refs/main then any valid revision."""
+    repo = _repo_dir(cache_dir, repo_id)
+    ref = repo / "refs" / "main"
+    try:
+        target = ref.read_text(encoding="utf-8") if ref.exists() else ""
+    except OSError:
+        target = ""
+    candidates = []
+    if target:
+        candidates.append(repo / "snapshots" / target)
+    try:
+        candidates.extend(p for p in (repo / "snapshots").iterdir() if p.is_dir())
+    except OSError:
+        pass
+    for snapshot in candidates:
+        if all((snapshot / name).exists() for name in required):
+            return snapshot
+    return None
+
+
 def _cache_complete(cache_dir: str, repo_id: str, required: list[str]) -> bool:
-    snapshot = _single_snapshot(cache_dir, repo_id)
-    return bool(snapshot) and all((snapshot / name).exists() for name in required)
+    return _cache_snapshot(cache_dir, repo_id, required) is not None
 
 
 def _hub_reachable() -> bool:
@@ -110,6 +130,106 @@ def _hub_reachable() -> bool:
             return True
     except OSError:
         return False
+
+
+def default_cache_dir() -> str:
+    """Persistent default location for fastembed model weights."""
+    return str(Path.home() / _DEFAULT_CACHE_DIR)
+
+
+def model_cache_status(model_name: str | None, cache_dir: str | None = None) -> dict:
+    """Report whether a fastembed model snapshot is complete in ``cache_dir``."""
+    cache = cache_dir or os.environ.get("FASTEMBED_CACHE_PATH") or default_cache_dir()
+    desc = _model_description(model_name)
+    if desc is None:
+        return {
+            "model": model_name,
+            "cache_dir": cache,
+            "hf_repo": None,
+            "required": [],
+            "snapshot": None,
+            "complete": False,
+            "known": False,
+        }
+    hf_repo, model_files = desc
+    required = [*model_files, *_ALWAYS_REQUIRED]
+    snapshot = _cache_snapshot(cache, hf_repo, required)
+    complete = snapshot is not None
+    return {
+        "model": model_name,
+        "cache_dir": cache,
+        "hf_repo": hf_repo,
+        "required": required,
+        "snapshot": str(snapshot) if snapshot else None,
+        "complete": complete,
+        "known": True,
+    }
+
+
+def _download_hf(cache_dir: str, repo_id: str) -> str:
+    """Download all files for ``repo_id`` into a standard HF cache layout."""
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(repo_id=repo_id, cache_dir=cache_dir)
+
+
+def prefetch_model(
+    model_name: str | None,
+    cache_dir: str | None = None,
+    *,
+    source: str = "auto",
+    endpoint: str | None = None,
+    offline: bool = False,
+) -> dict:
+    """Ensure a fastembed model is present locally, downloading when allowed.
+
+    ``source`` is ``auto`` (HF then ModelScope), ``hf``, or ``modelscope``.
+    ``offline`` performs a cache check only and never touches the network.
+    Returns a status dict; raises RuntimeError/ValueError on actionable failures.
+    """
+    if source not in {"auto", "hf", "modelscope"}:
+        raise ValueError(f"unsupported source {source!r}; expected auto|hf|modelscope")
+    cache = cache_dir or os.environ.get("FASTEMBED_CACHE_PATH") or default_cache_dir()
+    os.environ["FASTEMBED_CACHE_PATH"] = cache
+    if endpoint:
+        os.environ["HF_ENDPOINT"] = endpoint
+
+    status = model_cache_status(model_name, cache)
+    if not status["known"]:
+        try:
+            import fastembed  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError(
+                "fastembed is not installed in this runtime; use the portable package or install agentstore[fastembed]"
+            ) from exc
+        raise ValueError(f"Unknown fastembed model {model_name!r}; set embedder.config.model to a supported model")
+    if status["complete"]:
+        return {**status, "status": "cached", "source": None}
+    if offline:
+        raise RuntimeError(f"fastembed model {model_name!r} is not cached at {cache} and offline mode was requested")
+
+    used_source = None
+    if source in {"auto", "hf"}:
+        if source == "hf" or _hub_reachable():
+            try:
+                _download_hf(cache, status["hf_repo"])
+                used_source = "hf"
+            except Exception as exc:
+                if source == "hf":
+                    raise RuntimeError(f"fastembed HF download failed: {exc}") from exc
+                logger.warning("HF fastembed download failed, trying ModelScope: %s", exc)
+        elif source == "auto":
+            logger.warning("HF hub unreachable, using ModelScope for fastembed model download")
+
+    if used_source is None:
+        _modelscope_fallback(cache, status["hf_repo"], status["required"])
+        used_source = "modelscope"
+
+    final = model_cache_status(model_name, cache)
+    if not final["complete"]:
+        missing = [name for name in final["required"] if not (Path(final["snapshot"] or cache) / name).exists()]
+        raise RuntimeError(f"fastembed model download incomplete at {cache}; missing: {missing}")
+    return {**final, "status": "downloaded", "source": used_source}
 
 
 def _modelscope_fallback(cache_dir: str, hf_repo: str, required: list[str]) -> None:

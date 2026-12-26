@@ -13,6 +13,7 @@ from agentstore_cli.commands import (
     consolidate,
     docs_importer,
     doctor,
+    embedder,
     importer,
     kmem,
     knowledge,
@@ -59,6 +60,7 @@ def _app_callback(
 
 
 app.add_typer(mem.app, name="mem", help="Memory operations (add/search/list/get/delete/clear)")
+app.add_typer(embedder.app, name="embedder", help="Embedder model management (prefetch/check)")
 app.add_typer(art.app, name="art", help="Artifact operations (save/get/list)")
 app.add_typer(knowledge.app, name="knowledge", help="Knowledge docs (list/get, read side of import docs)")
 app.add_typer(consolidate.app, name="consolidate", help="Consolidation (status/trigger, p6)")

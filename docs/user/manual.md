@@ -78,16 +78,32 @@ bumping the distiller's prompt version re-distills everything.
   bearer/JWT, API keys, emails, long numbers, high-entropy IDs) — storage stays
   verbatim. Use when the consolidation LLM is outside your trust domain.
 
-## 3. Install (4 steps, zero Python required)
+## 3. Install (5 steps, zero Python required)
 
 ```bash
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64 package
 ./install.sh                     # runtime + CLI + plugin + config template
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
-agentstore setup --write         # merges OpenCode config + installs systemd service (auto-start)
-                                 # codex users instead: agentstore setup --agent codex --write
+agentstore embedder prefetch     # fastembed weights only; custom embedder services skip this
+agentstore setup --write --port auto  # merges OpenCode config + installs systemd service
+                                      # codex users instead: agentstore setup --agent codex --write
 agentstore doctor
 ```
+
+`agentstore embedder prefetch` is an independent, resumable step instead of an implicit download
+during the first service start. It is a no-op when the configured embedder is a custom service
+(`ollama`, `openai`, etc.), and it skips the download when a complete fastembed cache already
+exists. To reuse an existing cache:
+
+```bash
+agentstore embedder prefetch --cache-dir /data/fastembed-cache --check
+```
+
+Set the same directory as `env.FASTEMBED_CACHE_PATH` in `config.yaml` so the service uses it.
+If the download is not possible now, `agentstore setup --write` will not start the service for a
+`fastembed` embedder; run the prefetch command and re-run setup. This avoids a service crash-loop
+while the model is missing. A custom embedder service (`ollama`, `openai`, etc.) skips this check
+entirely, so setup continues normally without fastembed.
 
 No bucket yet? You can trial on the local filesystem backend (no bucket credentials — the refinement
 LLM still needs configuration) — see §7 Deployment Topologies (trial mode has data-loss and
@@ -103,15 +119,23 @@ No supported service manager (containers): use `agentstore start && agentstore d
 Under launchd, manage with `launchctl kickstart -k gui/$(id -u)/com.agentstore.server` (restart) —
 `agentstore stop` refuses with guidance while the service is launchd-managed (KeepAlive would respawn it).
 
-**Port**: the service defaults to `127.0.0.1:8080`. The actual port is recorded in
-`~/.agentstore/agentstore.port` at startup; the CLI and doctor read it from there, so no
-`--url` flag is needed after a port change. To move ports on a service-managed install:
-`agentstore service install --port <p>` (rewrites the unit and restarts); ad-hoc:
-`agentstore start --port <p>`. If 8080 is already taken by another program, doctor reports
-"occupied by other service (not AgentStore)" — pick another port as above. On startup the
-service also self-heals the OpenCode MCP URL (`mcp.agentstore.url` in opencode.json) to the
-actual port; `AGENTSTORE_URL=http://127.0.0.1:<p>` is only needed for tools that do not read
-the port file (e.g. a raw MCP client).
+**Port**: `setup --write` chooses a free local port automatically (`--port auto` is explicit;
+`--port <p>` pins one). The actual port is recorded in `~/.agentstore/agentstore.port`; the CLI,
+plugin, and doctor read it from there. If a later change is needed, keep the configuration in
+sync in this order:
+
+```bash
+agentstore setup --write --port 9999   # rewrites service port, port file, and opencode MCP URL
+systemctl --user restart agentstore
+# Fully quit and restart OpenCode/zl so the plugin and MCP client reconnect.
+agentstore doctor
+curl -fsS "http://127.0.0.1:$(cat ~/.agentstore/agentstore.port)/health"
+```
+
+`agentstore service install --port <p>` remains a low-level option, but it does not replace the
+client restart. If `AGENTSTORE_URL` is exported in your shell, remove it or update it after a port
+change: it has higher priority than the port file and is only meant for raw MCP clients. Also update
+any raw MCP client that embeds `http://127.0.0.1:<port>/mcp/` directly.
 
 Install output:
 
@@ -654,8 +678,8 @@ The budget is a **soft limit**: counters flush every 60s and multi-device pools 
 
 ## 10. FAQ
 
-- **`embedder configured as fastembed but current installation does not include it`** — pip track: `uv tool install 'agentstore[fastembed]'` (release-package `install.sh` already includes it); portable package: it is bundled; or switch `embedder.provider` to `ollama`.
-- **`Could not load model` on first fastembed start** — Weights download once (~2.3 GB) into `~/.cache/agentstore-fastembed`. huggingface.co unreachable? the service automatically downloads the same model from ModelScope (client bundled); alternatively set `env.HF_ENDPOINT: https://hf-mirror.com`. Fully offline? pre-copy the cache and set `HF_HUB_OFFLINE: "1"`.
+- **`embedder configured as fastembed but current installation does not include it`** — pip track: `uv tool install 'agentstore[fastembed]'` (release-package `install.sh` already includes it); portable package: it is bundled; or switch `embedder.provider` to your own embedder service.
+- **`Could not load model` on first fastembed start** — run `agentstore embedder prefetch` (idempotent, ~2.3 GB into `~/.cache/agentstore-fastembed`). For a custom cache, pass `--cache-dir` or set `env.FASTEMBED_CACHE_PATH`. huggingface.co unreachable? set `env.HF_ENDPOINT: https://hf-mirror.com`; the command falls back to ModelScope when needed. Fully offline? pre-copy the cache and use `agentstore embedder prefetch --offline` to verify it.
 - **NoSuchBucket at startup** — Create the bucket first, or check spelling in both `storage.s3.bucket` and `vector_store.lancedb_s3.s3_uri`.
 - **MCP panel shows `ECONNREFUSED`** — MCP URL port drift: `agentstore start` self-heals by rewriting opencode.json; or `agentstore setup --write` and restart opencode.
 - **Switching embedding models / vector backends, or recovering from an interrupted migration** — see §7 "Vector Backend & Embedding Model Migration".
@@ -673,6 +697,8 @@ The budget is a **soft limit**: counters flush every 60s and multi-device pools 
 agentstore start|stop|restart|status|logs|doctor|version
 agentstore usage [--days N]                     # token usage & budget (see §8)
 agentstore service install|uninstall
+agentstore embedder prefetch [--check|--offline] [--cache-dir PATH]
+agentstore setup --write [--port auto|--port <p>] [--prefetch]
 # memories / knowledge / artifacts
 agentstore mem add|search|list|get|delete|clear|tag
 agentstore import docs <path> [--infer] [--write] | knowledge list|get

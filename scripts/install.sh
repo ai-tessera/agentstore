@@ -73,9 +73,10 @@ cat << EOF
 
 Next steps:
   1. Edit credentials:  vi ${STATE}/config.yaml   # fill in bucket AK/SK under storage.s3; fill in gateway key under llm.config
-  2. Config wizard:  agentstore setup --write    # merge OpenCode config + auto-install systemd service (credential-gated start)
-     (codex users:  agentstore setup --agent codex --write)
-  3. Health check:  agentstore doctor
+  2. Prefetch embedder: agentstore embedder prefetch  # fastembed only; skips if cached or using a custom embedder
+  3. Config wizard:  agentstore setup --write --port auto  # merge OpenCode config + auto-install service
+     (codex users:  agentstore setup --agent codex --write --port auto)
+  4. Health check:  agentstore doctor
 
 Tip: the agentstore command is in ~/.local/bin; if it is not on your PATH, add:
   export PATH="\${HOME}/.local/bin:\${PATH}"

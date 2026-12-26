@@ -63,6 +63,11 @@ class TestCacheComplete:
         (snap / "model.onnx_data").unlink()
         assert fb._cache_complete(str(tmp_path), REPO, REQUIRED) is False
 
+    def test_multiple_revisions_any_complete_wins(self, tmp_path):
+        _make_complete_cache(str(tmp_path))
+        (fb._repo_dir(str(tmp_path), REPO) / "snapshots" / "partial").mkdir()
+        assert fb._cache_complete(str(tmp_path), REPO, REQUIRED) is True
+
 
 class TestHubReachable:
     def test_default_host_ok(self, monkeypatch):
@@ -110,6 +115,58 @@ class TestEnsureFlow:
         monkeypatch.setattr(fb, "_model_description", lambda m: None)
         with patch.object(fb, "_hub_reachable", side_effect=AssertionError("must not probe")):
             fb.ensure_fastembed_model({"model": "custom/model"})
+
+
+class TestPrefetch:
+    def test_cached_skips_network(self, tmp_path, monkeypatch, registry_hit):
+        _make_complete_cache(str(tmp_path))
+        with (
+            patch.object(fb, "_hub_reachable", side_effect=AssertionError("must not probe")),
+            patch.object(fb, "_download_hf", side_effect=AssertionError("must not download")),
+            patch.object(fb, "_modelscope_fallback", side_effect=AssertionError("must not download")),
+        ):
+            result = fb.prefetch_model(MODEL, str(tmp_path))
+        assert result["status"] == "cached"
+        assert result["complete"] is True
+
+    def test_offline_incomplete_raises(self, tmp_path, registry_hit):
+        with pytest.raises(RuntimeError, match="offline"):
+            fb.prefetch_model(MODEL, str(tmp_path), offline=True)
+
+    def test_auto_hf_download(self, tmp_path, monkeypatch, registry_hit):
+        def fake_hf(cache_dir, repo_id):
+            snap = fb._repo_dir(cache_dir, repo_id) / "snapshots" / "hf"
+            snap.mkdir(parents=True)
+            for name in SNAPSHOT_FILES:
+                (snap / name).write_text("x")
+            return str(snap)
+
+        with (
+            patch.object(fb, "_hub_reachable", return_value=True),
+            patch.object(fb, "_download_hf", side_effect=fake_hf),
+            patch.object(fb, "_modelscope_fallback", side_effect=AssertionError("must not fallback")),
+        ):
+            result = fb.prefetch_model(MODEL, str(tmp_path), source="auto")
+        assert result["status"] == "downloaded"
+        assert result["source"] == "hf"
+        assert result["complete"] is True
+
+    def test_custom_embedder_is_not_required(self, tmp_path):
+        from agentstore_cli.commands import embedder as emb
+
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("embedder:\n  provider: ollama\n  config:\n    model: qwen3-embedding:4b\n")
+        result = emb.prefetch_for_config(cfg)
+        assert result["required"] is False
+        assert result["status"] == "not-required"
+
+    def test_custom_embedder_status(self, tmp_path):
+        from agentstore_cli.commands import embedder as emb
+
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("embedder:\n  provider: openai\n")
+        result = emb.status_for_config(cfg)
+        assert result["required"] is False and result["complete"] is True
 
 
 class TestModelScopeFallback:

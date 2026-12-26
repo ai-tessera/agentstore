@@ -12,6 +12,7 @@ from agentstore_cli.commands import service as svc
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("agentstore_cli.commands.setup._resolve_port", lambda port: 9527)
     return tmp_path
 
 
@@ -20,7 +21,9 @@ def test_setup_smoke(fake_home, monkeypatch):
     config_dir = fake_home / ".agentstore"
     config_dir.mkdir(parents=True)
     (config_dir / "config.yaml").write_text("")
-    main.setup.run(write=False, check=False, opencode_config=None, agent="opencode", zl_config=None)
+    main.setup.run(
+        write=False, check=False, opencode_config=None, agent="opencode", zl_config=None, port=None, prefetch=False
+    )
 
 
 def test_setup_write_auto_installs_systemd(fake_home, monkeypatch):
@@ -36,8 +39,10 @@ def test_setup_write_auto_installs_systemd(fake_home, monkeypatch):
         svc, "install", lambda system, port, force: called.append({"system": system, "port": port, "force": force})
     )
 
-    main.setup.run(write=True, check=False, opencode_config=None, agent="opencode", zl_config=None)
-    assert called == [{"system": False, "port": None, "force": False}]
+    main.setup.run(
+        write=True, check=False, opencode_config=None, agent="opencode", zl_config=None, port=None, prefetch=False
+    )
+    assert called == [{"system": False, "port": 9527, "force": False}]
 
 
 def test_setup_write_skips_systemd_when_unavailable(fake_home, monkeypatch):
@@ -53,7 +58,9 @@ def test_setup_write_skips_systemd_when_unavailable(fake_home, monkeypatch):
         svc, "install", lambda system, port, force: called.append({"system": system, "port": port, "force": force})
     )
 
-    main.setup.run(write=True, check=False, opencode_config=None, agent="opencode", zl_config=None)
+    main.setup.run(
+        write=True, check=False, opencode_config=None, agent="opencode", zl_config=None, port=None, prefetch=False
+    )
     assert called == []
 
 
@@ -70,7 +77,9 @@ def test_setup_write_tolerates_service_install_failure(fake_home, monkeypatch):
         raise typer.Exit(1)
 
     monkeypatch.setattr(svc, "install", _fail)
-    main.setup.run(write=True, check=False, opencode_config=None, agent="opencode", zl_config=None)  # must not raise
+    main.setup.run(
+        write=True, check=False, opencode_config=None, agent="opencode", zl_config=None, port=None, prefetch=False
+    )  # must not raise
 
 
 def test_setup_codex_write_auto_installs_service(fake_home, monkeypatch):
@@ -82,8 +91,10 @@ def test_setup_codex_write_auto_installs_service(fake_home, monkeypatch):
         svc, "install", lambda system, port, force: called.append({"system": system, "port": port, "force": force})
     )
 
-    main.setup.run(write=True, check=False, opencode_config=None, agent="codex", zl_config=None)
-    assert called == [{"system": False, "port": None, "force": False}]
+    main.setup.run(
+        write=True, check=False, opencode_config=None, agent="codex", zl_config=None, port=None, prefetch=False
+    )
+    assert called == [{"system": False, "port": 9527, "force": False}]
 
 
 def test_setup_codex_preview_skips_service_install(fake_home, monkeypatch):
@@ -93,7 +104,9 @@ def test_setup_codex_preview_skips_service_install(fake_home, monkeypatch):
     monkeypatch.setattr(svc, "_systemd_available", lambda: True)
     monkeypatch.setattr(svc, "install", lambda system, port, force: called.append(1))
 
-    main.setup.run(write=False, check=False, opencode_config=None, agent="codex", zl_config=None)
+    main.setup.run(
+        write=False, check=False, opencode_config=None, agent="codex", zl_config=None, port=None, prefetch=False
+    )
     assert called == []
 
 
@@ -146,12 +159,122 @@ def test_setup_check_local_backend_skips_credential_problem(fake_home, capsys):
     (config_dir / "config.yaml").write_text("storage:\n  backend: local\n")
 
     with pytest.raises(typer.Exit):  # plugin/opencode problems remain in this bare fake_home
-        main.setup.run(write=False, check=True, opencode_config=None, agent="opencode", zl_config=None)
+        main.setup.run(
+            write=False, check=True, opencode_config=None, agent="opencode", zl_config=None, port=None, prefetch=False
+        )
     captured = capsys.readouterr()
     assert "Credentials not filled" not in (captured.out + captured.err)
 
 
 # ---------------- zl (Zhanlu CLI) support ----------------
+
+
+def test_setup_gather_plan_uses_selected_port(fake_home):
+    """MCP URL follows --port instead of the hardcoded 8080 default."""
+    from agentstore_cli.commands import setup as setup_mod
+
+    oc = fake_home / ".config" / "opencode" / "opencode.json"
+    oc.parent.mkdir(parents=True)
+    oc.write_text("{}")
+    plan = setup_mod._gather_plan(fake_home, oc, port=9999)
+    assert plan["port"] == 9999
+    assert plan["opencode"]["merged"]["mcp"]["agentstore"]["url"] == "http://127.0.0.1:9999/mcp/"
+
+
+def test_setup_write_skips_service_when_fastembed_missing(fake_home, monkeypatch):
+    """Missing fastembed weights must stop before service start, not create a crash-loop."""
+    from agentstore_cli.commands import setup as setup_mod
+
+    config_dir = fake_home / ".agentstore"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text(
+        "embedder:\n  provider: fastembed\n  config:\n    model: intfloat/multilingual-e5-large\n"
+    )
+    monkeypatch.setattr(
+        setup_mod.embedder_cmd,
+        "status_for_config",
+        lambda cfg: {"required": True, "complete": False, "cache_dir": "/tmp/none", "provider": "fastembed"},
+    )
+    called = []
+    monkeypatch.setattr(svc, "_service_manager_available", lambda: True)
+    monkeypatch.setattr(svc, "install", lambda system, port, force: called.append(port))
+
+    setup_mod.run(
+        write=True,
+        check=False,
+        opencode_config=None,
+        agent="opencode",
+        zl_config=None,
+        port=None,
+        prefetch=False,
+    )
+    assert called == []
+
+
+def test_setup_write_custom_embedder_starts_without_fastembed(fake_home, monkeypatch):
+    """Custom embedder services do not depend on fastembed; setup must keep starting the service."""
+    from agentstore_cli.commands import setup as setup_mod
+
+    config_dir = fake_home / ".agentstore"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text(
+        "embedder:\n"
+        "  provider: openai\n"
+        "  config:\n"
+        "    model: text-embedding-3-small\n"
+        "    openai_base_url: https://example.invalid/v1\n"
+        "    api_key: test\n"
+    )
+    called = []
+    monkeypatch.setattr(svc, "_service_manager_available", lambda: True)
+    monkeypatch.setattr(svc, "install", lambda system, port, force: called.append(port))
+
+    setup_mod.run(
+        write=True,
+        check=False,
+        opencode_config=None,
+        agent="opencode",
+        zl_config=None,
+        port=None,
+        prefetch=False,
+    )
+    assert called == [9527]
+
+
+def test_setup_write_prefetch_downloads_before_service(fake_home, monkeypatch):
+    from agentstore_cli.commands import setup as setup_mod
+
+    config_dir = fake_home / ".agentstore"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text(
+        "embedder:\n  provider: fastembed\n  config:\n    model: intfloat/multilingual-e5-large\n"
+    )
+    monkeypatch.setattr(
+        setup_mod.embedder_cmd,
+        "status_for_config",
+        lambda cfg: {"required": True, "complete": False, "cache_dir": "/tmp/none", "provider": "fastembed"},
+    )
+    downloads = []
+    monkeypatch.setattr(
+        setup_mod.embedder_cmd,
+        "prefetch_for_config",
+        lambda cfg: downloads.append(cfg) or {"required": True, "complete": True},
+    )
+    called = []
+    monkeypatch.setattr(svc, "_service_manager_available", lambda: True)
+    monkeypatch.setattr(svc, "install", lambda system, port, force: called.append(port))
+
+    setup_mod.run(
+        write=True,
+        check=False,
+        opencode_config=None,
+        agent="opencode",
+        zl_config=None,
+        port=None,
+        prefetch=True,
+    )
+    assert downloads == [config_dir / "config.yaml"]
+    assert called == [9527]
 
 
 def test_setup_zl_merge_preserves_permission(fake_home):
@@ -190,7 +313,7 @@ def test_setup_zl_write_creates_plugin_copy_and_config(fake_home, monkeypatch):
     zl_bin.mkdir(parents=True)
     (zl_bin / "zl").write_text("#!/bin/sh\n")
 
-    main.setup.run(write=True, check=False, opencode_config=None, agent="zl", zl_config=None)
+    main.setup.run(write=True, check=False, opencode_config=None, agent="zl", zl_config=None, port=None, prefetch=False)
 
     zl_plugin = state / "plugins" / "zhanlu"
     assert (zl_plugin / "package.json").exists()  # independent copy made
@@ -208,12 +331,16 @@ def test_setup_check_zl_requires_zl_binary(fake_home):
     (config_dir / "config.yaml").write_text("storage:\n  backend: local\n")
 
     with pytest.raises(typer.Exit):
-        main.setup.run(write=False, check=True, opencode_config=None, agent="zl", zl_config=None)
+        main.setup.run(
+            write=False, check=True, opencode_config=None, agent="zl", zl_config=None, port=None, prefetch=False
+        )
 
 
 def test_setup_unknown_agent_rejected(fake_home):
     with pytest.raises(typer.Exit):
-        main.setup.run(write=False, check=False, opencode_config=None, agent="cursor", zl_config=None)
+        main.setup.run(
+            write=False, check=False, opencode_config=None, agent="cursor", zl_config=None, port=None, prefetch=False
+        )
 
 
 def test_setup_zl_writes_agent_marker(fake_home, monkeypatch):
@@ -231,7 +358,9 @@ def test_setup_zl_writes_agent_marker(fake_home, monkeypatch):
 
     # agent="all": zl branch provisions the zl copy + zl marker; opencode branch backfills its marker
     # (opencode.json absent → merge warns/skips but marker backfill must still run)
-    main.setup.run(write=True, check=False, opencode_config=None, agent="all", zl_config=None)
+    main.setup.run(
+        write=True, check=False, opencode_config=None, agent="all", zl_config=None, port=None, prefetch=False
+    )
 
     assert (state / "plugins" / "zhanlu" / ".agentstore-agent").read_text().strip() == "zl"
     assert (src_plugin / ".agentstore-agent").read_text().strip() == "opencode"
@@ -273,7 +402,7 @@ def test_setup_zl_continues_when_kmem_disable_fails(fake_home, monkeypatch, caps
 
     monkeypatch.setattr(kmem, "disable_projects", _boom)
 
-    main.setup.run(write=True, check=False, opencode_config=None, agent="zl", zl_config=None)
+    main.setup.run(write=True, check=False, opencode_config=None, agent="zl", zl_config=None, port=None, prefetch=False)
 
     zl_json = fake_home / ".config" / "zhanlu" / "zhanlu.json"
     assert json.loads(zl_json.read_text())["share"] == "disabled"  # config merge still landed

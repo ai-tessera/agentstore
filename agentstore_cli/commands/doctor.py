@@ -17,6 +17,23 @@ def _check(name: str, ok: bool, detail: str = "", warn: bool = False) -> dict:
     return {"name": name, "ok": ok, "detail": detail, "warn": warn}
 
 
+def _fastembed_cache_check(embedder_config: dict) -> dict:
+    """Report whether the configured fastembed model snapshot is complete (no network)."""
+    try:
+        from agentstore.fastembed_bootstrap import model_cache_status
+
+        cache = model_cache_status(embedder_config.get("model"), os.environ.get("FASTEMBED_CACHE_PATH"))
+        if cache["complete"]:
+            return _check("fastembed model cache", True, cache["snapshot"] or cache["cache_dir"])
+        return _check(
+            "fastembed model cache",
+            False,
+            f"not cached ({cache['cache_dir']}) \u2014 run: agentstore embedder prefetch",
+        )
+    except Exception as e:
+        return _check("fastembed model cache", False, f"check failed: {e}")
+
+
 _EXPORT_KEYS = [
     "VECTOR_ACCESS_KEY",
     "VECTOR_SECRET_KEY",
@@ -330,6 +347,7 @@ def run(
                     "add HF_ENDPOINT: https://hf-mirror.com in config.yaml env section",
                 )
             )
+        checks.append(_fastembed_cache_check(emb_cfg))
 
     # 4. S3 bucket connectivity (boto3 head_bucket) — same source as service (config.yaml literals first)
     s3_result = _s3_check(cfg_path, env)
