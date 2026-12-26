@@ -34,6 +34,13 @@ def status(url: str = typer.Option(None, "--url")):
     failed = by_status.get("failed", 0)
     retry = by_status.get("retry", 0)
     console.print("[bold]Consolidation status[/bold]")
+    s3_budget = d.get("s3_budget") or {}
+    if s3_budget.get("exceeded"):
+        dims = ", ".join(s3_budget.get("exceeded_dimensions") or [])
+        console.print(
+            f"  [yellow]S3 budget exceeded ({dims}): automatic rounds paused; "
+            "manual trigger/retry still allowed until UTC midnight[/yellow]"
+        )
     console.print(
         f"  Pending: {d.get('pending', 0)} sessions | Done: {done} | Retrying: {retry} | Permanently failed: {failed}"
     )
@@ -163,6 +170,11 @@ def trigger(
             f"[yellow]Consolidation in progress ({_progress_line(prog)}), no need to retrigger; check progress with consolidate status[/yellow]"
         )
         return
+    if d.get("s3_budget_exceeded"):
+        console.print(
+            "[yellow]S3 budget exceeded: automatic rounds are paused, but this manual trigger is allowed "
+            "and will consume the remaining quota[/yellow]"
+        )
     console.print("[green]🚀 Consolidation round triggered (server executing in background)[/green]")
     if no_wait:
         console.print("Executing in background, check progress with agentstore consolidate status")
@@ -211,6 +223,11 @@ def retry(
     if not force:
         console.print("Idle loop will automatically pick them up; use --force to trigger immediately")
         return
+    if d.get("s3_budget_exceeded"):
+        console.print(
+            "[yellow]S3 budget exceeded: automatic rounds are paused, but this manual retry is allowed "
+            "and will consume the remaining quota[/yellow]"
+        )
     if not d.get("triggered"):
         reason = d.get("trigger_reason") or "Consolidation in progress"
         prog = d.get("progress") or {}

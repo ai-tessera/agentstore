@@ -508,6 +508,21 @@ budget:
 
 预算是**软限制**：计数器每 60 秒冲刷一次，多设备的数据池异步合并，因此一阵突发可能会在闸门开启前略微超出。
 
+### 每日 S3 预算
+
+```yaml
+budget:
+  daily_s3_ops_limit: 30000 # 所有设备合计的 S3 操作数/天（UTC）；0 = 不限制
+  daily_s3_bytes_limit: 3221225472 # 所有设备合计的 payload 字节数/天（3 GiB）；0 = 不限制
+```
+
+这是自动后台任务的账单保护，而不是交互式记忆的硬墙：
+
+- **达到上限后暂停**：自动会话备份、自动整合。任务会在下一个 target/目录/会话（或轮次阶段）边界停止；正在处理的工作会完成，UTC 次日自动恢复。
+- **始终允许**：`mem add`、插件采集、搜索/读取、artifact 上传下载，以及手动命令（`agentstore backup`、`agentstore consolidate trigger/retry`）。手动命令会打印超限提示。
+- 计数器来自同一份 `usage/state.json` 的 S3 指标，按所有设备汇总；`agentstore usage` 显示配额，`agentstore usage --s3` 查看分 scope 明细（`sync` 已从 `memory` 中单独归因）。
+- 同样是软限制/近似值：计数器每 60 秒冲刷一次，字节数是 AgentStore 的 payload 字节，不是云厂商账单（不含请求开销）。
+
 ### 降低成本
 
 - **按会话的推断检查点**（始终开启，`recall/{uid}/{sid}/.add_checkpoint.json`）。当前的调用方（插件 auto-capture、`mem add`、导入器）已经只发送各自的新消息，因此稳态 token 成本不变；该检查点的价值在于**幂等性**：一次重试写入如果其消息已经存储，会被完全跳过（不调用 LLM、不重复提炼），而逐字（`infer=false`）写入会推进检查点，因此 artifact 事件 / remember 流程的消息绝不会被同一会话后续的推断写入重新提炼。代价：每次调用多一次 S3 读/写（约 15-30ms）；检查点丢失会降级为旧版的“发送整批”行为（绝不丢数据）。
@@ -537,7 +552,7 @@ budget:
 ```bash
 # service
 agentstore start|stop|restart|status|logs|doctor|version
-agentstore usage [--days N]                     # token usage & budget (see §8)
+agentstore usage [--days N] [--s3]               # token/S3 usage & budgets (see §8)
 agentstore service install|uninstall
 agentstore embedder prefetch [--check|--offline] [--cache-dir PATH]
 agentstore setup --write [--port auto|--port <p>] [--prefetch]

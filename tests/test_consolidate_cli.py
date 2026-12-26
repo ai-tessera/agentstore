@@ -115,6 +115,25 @@ class TestConsolidateStatus:
         assert "ses_bad" in result.output  # failure list
         assert "auto" in result.output  # last_trigger=auto
 
+    def test_status_shows_s3_budget_pause(self, mock_client, monkeypatch):
+        monkeypatch.setitem(
+            _BASE_STATUS,
+            "s3_budget",
+            {
+                "limits": {"ops": 30000, "bytes": 3 * 1024**3},
+                "today": {"ops": 30001, "bytes": 0},
+                "exceeded": True,
+                "exceeded_dimensions": ["ops"],
+                "paused": ["session_backup", "consolidation_auto"],
+                "manual_override": True,
+                "resets_at": "2026-11-13T00:00:00Z",
+            },
+        )
+        result = runner.invoke(app, ["consolidate", "status"], env={"COLUMNS": "200"})
+        assert result.exit_code == 0
+        assert "S3 budget exceeded (ops)" in result.output
+        assert "manual trigger/retry still allowed" in result.output
+
     def test_status_renders_running(self, mock_client):
         # second status call returns running progress (shares same mock sequence as trigger polling)
         runner.invoke(app, ["consolidate", "status"])  # 1st: baseline

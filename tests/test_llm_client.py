@@ -75,6 +75,24 @@ class TestAgentStoreConfig:
         assert config.storage["backend"] == "local"
         assert config.llm["provider"] == "ollama"
 
+    def test_s3_budget_defaults(self, config_file):
+        config = AgentStoreConfig(config_file)
+        assert config.daily_s3_ops_limit == 30000
+        assert config.daily_s3_bytes_limit == 3 * 1024**3
+
+    def test_s3_budget_zero_disables_dimension(self, tmp_path):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(
+            """
+budget:
+  daily_s3_ops_limit: 0
+  daily_s3_bytes_limit: 0
+"""
+        )
+        config = AgentStoreConfig(str(cfg))
+        assert config.daily_s3_ops_limit == 0
+        assert config.daily_s3_bytes_limit == 0
+
     def test_build_mem0_config(self, config_file):
         config = AgentStoreConfig(config_file)
         mem0_config = config.build_mem0_config()

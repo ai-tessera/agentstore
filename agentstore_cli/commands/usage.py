@@ -66,6 +66,27 @@ def run(
     else:
         console.print("  Budget: unlimited (set budget.daily_token_limit in config.yaml to cap)")
 
+    s3_budget = d.get("s3_budget") or {}
+    if s3_budget:
+        limits = s3_budget.get("limits") or {}
+        today = s3_budget.get("today") or {}
+        ops = today.get("ops", 0)
+        nbytes = today.get("bytes", 0)
+        ops_limit = limits.get("ops", 0)
+        bytes_limit = limits.get("bytes", 0)
+        ops_txt = f"{_fmt(ops)}/{_fmt(ops_limit)}" if ops_limit else f"{_fmt(ops)}/unlimited"
+        bytes_txt = (
+            f"{_fmt_bytes(nbytes)}/{_fmt_bytes(bytes_limit)}" if bytes_limit else f"{_fmt_bytes(nbytes)}/unlimited"
+        )
+        flag = ""
+        if s3_budget.get("exceeded"):
+            dims = ", ".join(s3_budget.get("exceeded_dimensions") or [])
+            flag = (
+                f" [red]EXCEEDED ({dims}) - automatic backup/consolidation paused; "
+                "manual operations still allowed until UTC midnight[/red]"
+            )
+        console.print(f"  S3 budget: {ops_txt} ops, {bytes_txt} per UTC day{flag}")
+
     by_scope = d.get("by_scope") or {}
     if by_scope:
         t = make_table("Scope", "Prompt", "Completion", "Total")
@@ -107,7 +128,7 @@ def run(
             by_scope = s3_data.get("by_scope", {})
             if by_scope:
                 t3 = make_table("Scope", "Ops", "Data", "Top ops")
-                for scope in ["vectors", "memory", "consolidation", "usage", "artifacts"]:
+                for scope in ["vectors", "memory", "sync", "consolidation", "usage", "artifacts"]:
                     c = by_scope.get(scope)
                     if not c or c.get("count", 0) == 0:
                         continue

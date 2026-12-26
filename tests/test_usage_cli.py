@@ -92,6 +92,28 @@ def test_usage_unlimited_budget_line(monkeypatch):
     assert "unlimited" in result.output
 
 
+def test_usage_s3_budget_banner(monkeypatch):
+    payload = {
+        **_PAYLOAD,
+        "s3_budget": {
+            "limits": {"ops": 30000, "bytes": 3 * 1024**3},
+            "today": {"ops": 30001, "bytes": 2 * 1024**3},
+            "exceeded": True,
+            "exceeded_dimensions": ["ops"],
+            "paused": ["session_backup", "consolidation_auto"],
+            "manual_override": True,
+            "resets_at": "2026-11-13T00:00:00Z",
+        },
+    }
+    _patch(monkeypatch, payload=payload)
+    result = runner.invoke(app, ["usage"])
+    assert result.exit_code == 0
+    assert "S3 budget:" in result.output
+    assert "30,001/30,000" in result.output
+    assert "EXCEEDED (ops)" in result.output
+    assert "manual operations still allowed" in result.output
+
+
 _S3_DAY_TODAY = {
     "date": "2026-11-12",
     "total_ops": 10,

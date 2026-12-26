@@ -130,7 +130,13 @@ async def start_usage():
     s3 = S3Metrics(device_id=load_device_id())
     service._storage._metrics = s3
     set_s3_recorder(s3)  # lets the vector-store mirror attribute its downloads (#4 V6)
-    _usage_service = UsageService(service._storage, service._config.daily_token_limit, s3_metrics=s3)
+    _usage_service = UsageService(
+        service._storage,
+        service._config.daily_token_limit,
+        s3_metrics=s3,
+        daily_s3_ops_limit=service._config.daily_s3_ops_limit,
+        daily_s3_bytes_limit=service._config.daily_s3_bytes_limit,
+    )
     await _usage_service.start()
     service.attach_usage(_usage_service)
 
@@ -204,7 +210,9 @@ async def start_sync():
     from agentstore.sync_service import SyncService
 
     service = await get_service()
-    _sync_service = SyncService(service._config, service._storage, service._canonical_user_id)
+    _sync_service = SyncService(
+        service._config, service._storage, service._canonical_user_id, usage_service=_usage_service
+    )
     _sync_service.start()
 
 
@@ -788,6 +796,8 @@ async def create_backup():
     if not _sync_service:
         raise HTTPException(status_code=503, detail="Backup service not started")
     stats = await _sync_service.poll_once()
+    if _usage_service and _usage_service.s3_exceeded():
+        stats["s3_budget_exceeded"] = True
     return JSONResponse(stats)
 
 

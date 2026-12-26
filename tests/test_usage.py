@@ -14,7 +14,7 @@ import pytest
 from agentstore.consolidation_service import ConsolidationService
 from agentstore.llm_client import AgentStoreConfig
 from agentstore.storage.factory import get_file_storage
-from agentstore.usage import BudgetExceeded, UsageService, current_scope, instrument_mem0_llm
+from agentstore.usage import BudgetExceeded, S3BudgetExceeded, UsageService, current_scope, instrument_mem0_llm
 
 CONFIG = os.path.join(os.path.dirname(__file__), "test_config.yaml")
 
@@ -343,6 +343,64 @@ class TestConsolidationBudget:
         assert st["by_status"].get("retry", 0) == 0
 
     @pytest.mark.asyncio
+    async def test_auto_round_skipped_when_s3_budget_exceeded(self, env):
+        svc, service, storage = env
+        from agentstore.usage import S3Metrics
+
+        s3 = S3Metrics("d")
+        s3.record("put", 1, "consolidation")
+        usage = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="d",
+            s3_metrics=s3,
+            daily_s3_ops_limit=1,
+            daily_s3_bytes_limit=0,
+        )
+        service._usage = usage
+        svc._usage = usage
+        svc._idle_seconds = -1  # idle gate must not mask the S3 gate
+        await _seed(storage, "ses_x")
+        out = await svc.consolidate_batch(force=False)
+        assert out["ran"] is False
+        assert out["reason"] == "s3_budget_exceeded"
+        assert out["s3_budget_exceeded"] is True
+        st = await svc.status()
+        assert st["pending"] == 1
+        assert st["s3_budget"]["exceeded"] is True
+
+    @pytest.mark.asyncio
+    async def test_mid_round_s3_abort_keeps_processed_and_pending(self, env, monkeypatch):
+        svc, service, storage = env
+        from agentstore.usage import S3Metrics
+
+        s3 = S3Metrics("d")
+        usage = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="d",
+            s3_metrics=s3,
+            daily_s3_ops_limit=1,
+            daily_s3_bytes_limit=0,
+        )
+        service._usage = usage
+        svc._usage = usage
+        svc._idle_seconds = -1
+
+        def llm(prompt):
+            s3.record("put", 1, "consolidation")  # first session pushes us over the cap
+            return GOOD_LLM
+
+        monkeypatch.setattr(svc, "_call_llm", llm)
+        for i in range(2):
+            await _seed(storage, f"ses_{i}")
+        out = await svc.consolidate_batch(force=False)
+        assert out.get("s3_budget_exceeded") is True
+        assert out["batch"] == 1
+        st = await svc.status()
+        assert st["pending"] == 1
+
+    @pytest.mark.asyncio
     async def test_mid_round_abort_keeps_processed_and_pending(self, env, monkeypatch):
         svc, service, storage = env
         usage = UsageService(storage=None, daily_limit=100, device_id="d")
@@ -537,6 +595,99 @@ class TestS3UsageIntegration:
         s = u.summary()
         assert "s3" not in s
         assert "s3_days" not in s
+        assert "s3_budget" not in s
+
+    def test_s3_budget_defaults_and_ops_limit(self):
+        from agentstore.usage import S3Metrics, UsageService
+
+        s3 = S3Metrics("dev-x")
+        s3.record("put", 10, "sync")
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=1,
+            daily_s3_bytes_limit=0,
+        )
+        b = u.s3_budget()
+        assert b["limits"] == {"ops": 1, "bytes": 0}
+        assert b["today"] == {"ops": 1, "bytes": 10}
+        assert b["exceeded"] is True
+        assert b["exceeded_dimensions"] == ["ops"]
+        assert b["paused"] == ["session_backup", "consolidation_auto"]
+        assert b["manual_override"] is True
+        assert b["resets_at"].endswith("Z")
+        with pytest.raises(S3BudgetExceeded):
+            u.s3_guard()
+        assert "s3_budget" in u.summary()
+
+    def test_s3_budget_repeated_reads_do_not_double_count(self):
+        from agentstore.usage import S3Metrics, UsageService, _today
+
+        today = _today()
+        s3 = S3Metrics("dev-x")
+        s3.record("put", 10, "sync")
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=30000,
+            daily_s3_bytes_limit=0,
+        )
+        u._s3_remote = {today: {"dev-x": {"by_op": {"put": {"count": 100, "bytes": 1000}}}}}
+        first = u.s3_budget()
+        second = u.s3_budget()
+        assert first["today"] == second["today"] == {"ops": 101, "bytes": 1010}
+        assert u._s3_remote[today]["dev-x"]["by_op"]["put"] == {"count": 100, "bytes": 1000}
+        assert u.summary()["s3"]["total_ops"] == 101
+
+    def test_s3_budget_aggregates_other_devices(self):
+        from agentstore.usage import S3Metrics, UsageService, _today
+
+        today = _today()
+        s3 = S3Metrics("dev-x")
+        s3.record("put", 10, "sync")
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=30000,
+            daily_s3_bytes_limit=0,
+        )
+        u._s3_remote = {today: {"dev-y": {"by_op": {"get": {"count": 5, "bytes": 500}}}}}
+        b = u.s3_budget()
+        assert b["today"] == {"ops": 6, "bytes": 510}
+
+    def test_s3_budget_bytes_limit_and_unlimited(self):
+        from agentstore.usage import S3Metrics, UsageService
+
+        s3 = S3Metrics("dev-x")
+        s3.record("get", 3 * 1024**3, "vectors")
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=0,
+            daily_s3_bytes_limit=3 * 1024**3,
+        )
+        b = u.s3_budget()
+        assert b["exceeded_dimensions"] == ["bytes"]
+        assert u.s3_exceeded() is True
+
+        unlimited = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=0,
+            daily_s3_bytes_limit=0,
+        )
+        assert unlimited.s3_exceeded() is False
+        unlimited.s3_guard()  # no raise
 
     def test_summary_s3_days_history(self):
         """s3_days: today (live merged incl. pending) first, then past days newest-first,

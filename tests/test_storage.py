@@ -92,3 +92,47 @@ class TestS3FileStorageConfig:
         cfg = st.s3.meta.config
         assert cfg.connect_timeout == 10
         assert cfg.read_timeout == 15
+
+
+class TestS3Scope:
+    @pytest.mark.asyncio
+    async def test_sync_scope_survives_executor_offload(self):
+        from agentstore.storage.S3FileStorage import S3FileStorage
+        from agentstore.usage import current_s3_scope
+
+        class Metrics:
+            def __init__(self):
+                self.calls = []
+
+            def record(self, op, bytes_count=0, scope="memory"):
+                self.calls.append((op, bytes_count, scope))
+
+        class S3:
+            def put_object(self, **kwargs):
+                return {}
+
+        st = S3FileStorage.__new__(S3FileStorage)
+        st._bucket = "bucket"
+        st._prefix = ""
+        st._metrics = Metrics()
+        st.s3 = S3()
+        token = current_s3_scope.set("sync")
+        try:
+            await st.store("sessions/u/s/export.json", "{}", overwrite=True)
+        finally:
+            current_s3_scope.reset(token)
+        assert st._metrics.calls == [("put", 2, "sync")]
+
+    def test_sync_contextvar_overrides_prefix_scope(self):
+        from agentstore.storage.S3FileStorage import S3FileStorage
+        from agentstore.usage import current_s3_scope
+
+        st = S3FileStorage.__new__(S3FileStorage)
+        assert st._s3_scope("sessions/u/s/export.json") == "memory"
+        assert st._s3_scope("sync/cursor-0.json") == "consolidation"
+        token = current_s3_scope.set("sync")
+        try:
+            assert st._s3_scope("sessions/u/s/export.json") == "sync"
+            assert st._s3_scope("sync/cursor-0.json") == "sync"
+        finally:
+            current_s3_scope.reset(token)

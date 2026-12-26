@@ -23,6 +23,7 @@ import httpx
 from agentstore import session_export
 from agentstore.llm_client import AgentStoreConfig
 from agentstore.rollout import read_rollout_meta
+from agentstore.usage import current_s3_scope
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ class SyncService:
     docs/en/developer/codex-support.md) and mirrors sessions to object storage.
     """
 
-    def __init__(self, config: AgentStoreConfig, storage, canonical_user_id: str):
+    def __init__(self, config: AgentStoreConfig, storage, canonical_user_id: str, usage_service=None):
         sync_cfg = config.sync
         self._targets: list[dict] = config.sync_targets
         self._enabled = sync_cfg.get("enabled", False) and bool(self._targets or sync_cfg.get("directory"))
@@ -117,8 +118,10 @@ class SyncService:
         self._export_max_staleness_s = int(sync_cfg.get("export_max_staleness_seconds", 1800))
         self._storage = storage
         self._uid = canonical_user_id
+        self._usage = usage_service
         self._task: asyncio.Task | None = None
         self._fail_count = 0
+        self._s3_pause_logged = False
         self._boot_procs: dict[int, subprocess.Popen] = {}
 
     def _should_checkpoint(self, prev: dict, updated_ms: int) -> bool:
@@ -464,23 +467,53 @@ class SyncService:
     # Main flow
     # ------------------------------------------------------------------
 
-    async def poll_once(self) -> dict:
+    def _s3_paused(self) -> bool:
+        return bool(self._usage and self._usage.s3_exceeded())
+
+    async def poll_once(self, s3_gate: bool = False) -> dict:
+        """Execute one sync round; manual calls default to bypassing the S3 soft quota.
+
+        Automatic background polling passes s3_gate=True: the round stops before each
+        target/directory/session once the daily S3 budget is reached, while the current
+        session completes. Cursor writes still land so the next run resumes cleanly.
+        """
+        token = current_s3_scope.set("sync")
+        try:
+            return await self._poll_once_impl(s3_gate=s3_gate)
+        finally:
+            current_s3_scope.reset(token)
+
+    async def _poll_once_impl(self, s3_gate: bool = False) -> dict:
         """Execute one sync round: poll all targets, write checkpoint or deltas + cursor
 
         Returns {"synced": N, "skipped": M, "checkpoints": N, "deltas": K, "errors": [...]}
         """
         stats = {"synced": 0, "skipped": 0, "checkpoints": 0, "deltas": 0, "errors": []}
         self._reap_boot_procs()
+        if s3_gate and self._s3_paused():
+            stats["s3_budget_exceeded"] = True
+            return stats
 
         for idx, target in enumerate(self._targets):
+            if s3_gate and self._s3_paused():
+                stats["s3_budget_exceeded"] = True
+                return stats
             if target.get("type") == "filesystem":
-                await self._poll_filesystem(idx, target, stats)
+                await self._poll_filesystem(idx, target, stats, s3_gate=s3_gate)
+                if stats.get("s3_budget_exceeded"):
+                    return stats
                 continue
 
+        s3_paused = False
         async with httpx.AsyncClient() as client:
             for idx, target in enumerate(self._targets):
+                if s3_paused:
+                    break
                 if target.get("type") == "filesystem":
                     continue  # handled above (no HTTP involved)
+                if s3_gate and self._s3_paused():
+                    stats["s3_budget_exceeded"] = True
+                    break
                 target_url = target["url"]
                 target_agent = target.get("agent", "opencode")
                 url = await self._resolve_serve_url(client, target, idx)
@@ -505,6 +538,12 @@ class SyncService:
                     logger.info(f"Cursor {idx}: migrated inline hashes to per-session sidecars (format v2)")
 
                 for directory in directories:
+                    if s3_paused:
+                        break
+                    if s3_gate and self._s3_paused():
+                        stats["s3_budget_exceeded"] = True
+                        s3_paused = True
+                        break
                     project_id = self.resolve_project_id(directory)
                     try:
                         sessions = await self._fetch_sessions(client, url, directory)
@@ -514,6 +553,10 @@ class SyncService:
                         continue
 
                     for s in sessions:
+                        if s3_gate and self._s3_paused():
+                            stats["s3_budget_exceeded"] = True
+                            s3_paused = True
+                            break
                         sid = s.get("id")
                         updated = (s.get("time") or {}).get("updated", 0)
                         if not sid:
@@ -613,7 +656,7 @@ class SyncService:
     # Filesystem targets (codex rollout JSONL, uploaded verbatim)
     # ------------------------------------------------------------------
 
-    async def _poll_filesystem(self, idx: int, target: dict, stats: dict):
+    async def _poll_filesystem(self, idx: int, target: dict, stats: dict, s3_gate: bool = False):
         """Poll one filesystem target: scan rollout-*.jsonl, upload verbatim bytes on change.
 
         Change detection: (mtime, size) from stat vs cursor; whole-file re-upload on any
@@ -629,6 +672,9 @@ class SyncService:
         cursor = await self._load_cursor(idx)
         cursor_changed = False
         for path in sorted(root.rglob("rollout-*.jsonl")):
+            if s3_gate and self._s3_paused():
+                stats["s3_budget_exceeded"] = True
+                break
             try:
                 st = path.stat()
             except OSError:
@@ -684,8 +730,23 @@ class SyncService:
         logger.info(f"Event syncer started: targets={urls} interval={self._interval}s")
         while True:
             try:
-                stats = await self.poll_once()
-                if stats.get("errors") and not stats.get("synced") and not stats.get("skipped"):
+                stats = await self.poll_once(s3_gate=True)
+                if stats.get("s3_budget_exceeded"):
+                    if not self._s3_pause_logged:
+                        logger.warning(
+                            "Session backup paused: daily S3 budget exceeded "
+                            "(manual `agentstore backup` still allowed; auto-resumes after UTC midnight)"
+                        )
+                        self._s3_pause_logged = True
+                elif self._s3_pause_logged:
+                    logger.info("Session backup resumed: daily S3 budget available again")
+                    self._s3_pause_logged = False
+                if (
+                    not stats.get("s3_budget_exceeded")
+                    and stats.get("errors")
+                    and not stats.get("synced")
+                    and not stats.get("skipped")
+                ):
                     self._fail_count += 1
                     if self._fail_count == 1:
                         logger.warning(

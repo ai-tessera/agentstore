@@ -55,6 +55,31 @@ def service(tmp_path):
     return svc
 
 
+class _PausedBudget:
+    def s3_exceeded(self):
+        return True
+
+
+@pytest.mark.asyncio
+async def test_poll_once_s3_gate_pauses_before_network(service):
+    service._usage = _PausedBudget()
+    stats = await service.poll_once(s3_gate=True)
+    assert stats["s3_budget_exceeded"] is True
+    assert stats["synced"] == 0
+    assert stats["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_poll_once_manual_bypasses_s3_gate(service, monkeypatch):
+    service._usage = _PausedBudget()
+    transport = httpx.MockTransport(make_transport)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=transport))
+    stats = await service.poll_once()  # default: manual/interactive callers are not paused
+    assert stats["synced"] == 2
+    assert "s3_budget_exceeded" not in stats
+
+
 @pytest.mark.asyncio
 async def test_poll_once_writes_exports(service, monkeypatch):
     transport = httpx.MockTransport(make_transport)

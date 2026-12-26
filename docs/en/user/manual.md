@@ -660,6 +660,21 @@ When the day's total reaches the limit, **new LLM calls are blocked until UTC mi
 
 The budget is a **soft limit**: counters flush every 60s and multi-device pools merge asynchronously, so a burst can overshoot slightly before the gate engages.
 
+### Daily S3 budget
+
+```yaml
+budget:
+  daily_s3_ops_limit: 30000 # S3 operations/day across all devices, UTC; 0 = unlimited
+  daily_s3_bytes_limit: 3221225472 # payload bytes/day across all devices (3 GiB); 0 = unlimited
+```
+
+This is a bill guard for automatic background work, not a hard wall on interactive memory:
+
+- **Paused at the limit:** automatic session backup and automatic consolidation rounds. Work stops at the next target/directory/session (or round phase) boundary; in-flight work finishes, and the next UTC day resumes automatically.
+- **Always allowed:** `mem add`, plugin capture, search/get, artifact upload/download, and manual commands (`agentstore backup`, `agentstore consolidate trigger/retry`). Manual commands print an over-limit warning.
+- Counters are all-device totals from the same `usage/state.json` S3 metrics; `agentstore usage` shows the quota and `agentstore usage --s3` shows per-scope detail (`sync` is now separate from `memory`).
+- Also soft/approximate: counters flush every 60s and bytes are AgentStore payload bytes, not the provider invoice (request overhead is excluded).
+
 ### Keeping costs down
 
 - **Per-session inference checkpoint** (always on, `recall/{uid}/{sid}/.add_checkpoint.json`). Current callers
@@ -695,7 +710,7 @@ The budget is a **soft limit**: counters flush every 60s and multi-device pools 
 ```bash
 # service
 agentstore start|stop|restart|status|logs|doctor|version
-agentstore usage [--days N]                     # token usage & budget (see §8)
+agentstore usage [--days N] [--s3]               # token/S3 usage & budgets (see §8)
 agentstore service install|uninstall
 agentstore embedder prefetch [--check|--offline] [--cache-dir PATH]
 agentstore setup --write [--port auto|--port <p>] [--prefetch]

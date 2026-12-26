@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import BinaryIO
 
+from ..usage import current_s3_scope
 from .FileBufferedReader import FileBufferedReader
 from .run_async import run_async
 from .storage import Storage
@@ -72,6 +73,9 @@ class S3FileStorage(Storage):
         return f"{self._prefix}{file_path}"
 
     def _s3_scope(self, file_path: str) -> str:
+        override = current_s3_scope.get()
+        if override:
+            return override
         if file_path.startswith(("consolidation/", "sync/")):
             return "consolidation"
         if file_path.startswith("usage/"):

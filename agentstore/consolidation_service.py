@@ -62,7 +62,7 @@ from .rule import (
     parse_multi_generalization,
     topic_overlap,
 )
-from .usage import BudgetExceeded, current_scope
+from .usage import BudgetExceeded, S3BudgetExceeded, current_s3_scope, current_scope
 
 logger = logging.getLogger(__name__)
 
@@ -2204,7 +2204,10 @@ class ConsolidationService:
         # Must hold task reference: event loop uses only weak references; GC may collect long tasks causing silent
         # mid-run cancellation
         self._bg_task = asyncio.create_task(self._batch_tracked(force=True))
-        return {"started": True}
+        out = {"started": True}
+        if self._usage and self._usage.s3_exceeded():
+            out["s3_budget_exceeded"] = True
+        return out
 
     async def _batch_tracked(self, force: bool):
         try:
@@ -2234,9 +2237,11 @@ class ConsolidationService:
             owns_progress = self._progress is None
             if owns_progress:
                 self._progress = self._new_progress(trigger)
+            token = current_s3_scope.set("consolidation")
             try:
                 return await self._batch_locked(force)
             finally:
+                current_s3_scope.reset(token)
                 if owns_progress:
                     self._progress = None
 
@@ -2255,6 +2260,10 @@ class ConsolidationService:
         if self._usage and self._usage.exceeded():
             logger.warning("consolidation round skipped: daily token budget exceeded")
             return {"ran": False, "reason": "budget_exceeded", "budget_exceeded": True}
+        # S3 soft quota: automatic rounds pause; manual (force=True) bypasses it.
+        if not force and self._usage and self._usage.s3_exceeded():
+            logger.warning("consolidation round skipped: daily S3 budget exceeded")
+            return {"ran": False, "reason": "s3_budget_exceeded", "s3_budget_exceeded": True}
         pending = await self._pending_sessions(state)
         results = []
         locked_skip = 0
@@ -2264,6 +2273,7 @@ class ConsolidationService:
         tasks_out: dict = {}
         profiles_out: dict = {}
         budget_aborted = False
+        s3_aborted = False
         # True when episode counter state (buckets / recount stamp / rules baseline) was
         # mutated this round and must reach state.json even if no pass produced output
         ep_counter_changed = False
@@ -2275,6 +2285,8 @@ class ConsolidationService:
             for i, (sid, updated) in enumerate(pending if episodes_enabled else []):
                 if processed >= self._batch_size:
                     break
+                if not force and self._usage:
+                    self._usage.s3_guard()
                 if not await self._try_lock(sid):
                     locked_skip += 1
                     continue  # Another device is consolidating -> skip to next (no dead wait)
@@ -2306,6 +2318,8 @@ class ConsolidationService:
                 if ep_buckets is not None and created_eps:
                     ep_buckets[self._device_id] = ep_buckets.get(self._device_id, 0) + created_eps
                     ep_counter_changed = True
+            if not force and self._usage:
+                self._usage.s3_guard()
             # Rules generalization pass (p6-s3 (v2)): runs alongside after episode phase; self-fingerprint idempotent.
             # Incremental gate: only runs when episode count has grown by >= min_cluster since last rules pass.
             # Episode counter gate (2026-12-01): the per-round full-pool scan that fed this gate
@@ -2378,6 +2392,8 @@ class ConsolidationService:
             # (otherwise next round fingerprint unregistered, relies only on _write_rule_persistently dedup backfill)
             if rules_out.get("generalized") or rules_out.get("merged"):
                 await self._save_state(state)
+            if not force and self._usage:
+                self._usage.s3_guard()
             # Directive mode pass (p7-s3): auto_capture -> clustering -> dedicated DIRECTIVE_PROMPT -> rules
             # Auto-capture counter gate (F1, 2026-12-03): mirrors the episode counter gate
             # above. The per-round unconditional full-pool fetch (~2.5GB vector+payload pull
@@ -2451,14 +2467,23 @@ class ConsolidationService:
                     }
             if directives_out.get("generalized"):
                 await self._save_state(state)
+            if not force and self._usage:
+                self._usage.s3_guard()
             # Profile pass (phase 2, pland #34): per-entity persona pages, default disabled
             self._track(phase="profiles")
             profiles_out = await self._profiles_pass(state)
             if profiles_out.get("generated") or profiles_out.get("candidates") or profiles_out.get("refreshed"):
                 await self._save_state(state)
+            if not force and self._usage:
+                self._usage.s3_guard()
             # Tasks checkpoint pass (p7-s2): interrupted session snapshot/completion deletion, same window alongside
             self._track(phase="tasks")
             tasks_out = await self._tasks_pass(state)
+        except S3BudgetExceeded:
+            # S3 soft quota hit mid-round: keep completed sessions, leave the in-flight one
+            # pending, and skip the remaining S3-heavy passes until the quota resets.
+            s3_aborted = True
+            logger.warning("consolidation round aborted mid-way: daily S3 budget exceeded")
         except BudgetExceeded:
             # Daily budget hit mid-round: already-processed sessions keep their marks; the
             # session in flight stays pending (unmarked) and unfinished passes resume next round.
@@ -2512,7 +2537,10 @@ class ConsolidationService:
         }
         if locked_skip:
             out["locked_skipped"] = locked_skip
-        if budget_aborted:
+        if s3_aborted:
+            out["s3_budget_exceeded"] = True
+            out["reason"] = "s3_budget_exceeded (round aborted mid-way; processed sessions kept, rest stay pending)"
+        elif budget_aborted:
             out["budget_exceeded"] = True
             out["reason"] = "budget_exceeded (round aborted mid-way; processed sessions kept, rest stay pending)"
         elif not processed and not pending:
@@ -2552,6 +2580,8 @@ class ConsolidationService:
             # polling
             trig = await self.trigger()
             out = {"reset": reset_count, "sids": list(failed_sids), "triggered": trig.get("started", False)}
+            if trig.get("s3_budget_exceeded"):
+                out["s3_budget_exceeded"] = True
             if not trig.get("started"):
                 out["trigger_reason"] = trig.get("reason", "")
                 out["progress"] = trig.get("progress") or {}
@@ -2602,6 +2632,8 @@ class ConsolidationService:
         }
         if self._progress is not None:
             out["running"] = dict(self._progress)
+        if self._usage:
+            out["s3_budget"] = self._usage.s3_budget()
         return out
 
     async def gc(self, dry_run: bool = True) -> dict:

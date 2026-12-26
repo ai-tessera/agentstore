@@ -24,13 +24,17 @@ import json
 import logging
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
 # Scope attribution for mem0-path calls: _suggest_tags sets "tags"; everything else
 # flowing through the mem0 LLM (add infer, future mem0-internal calls) lands in "mem0_infer".
 current_scope: contextvars.ContextVar[str] = contextvars.ContextVar("agentstore_usage_scope", default="mem0_infer")
+
+# S3 scope override for work whose storage calls cannot be classified by key prefix alone
+# (sync writes sessions/ but is not interactive memory traffic). Unset -> prefix mapping.
+current_s3_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("agentstore_s3_scope", default=None)
 
 USAGE_KEY = "usage/state.json"
 _RETENTION_DAYS = 31
@@ -39,6 +43,14 @@ _FLUSH_INTERVAL = 60.0
 
 class BudgetExceeded(Exception):
     """Raised at LLM chokepoints when the daily token budget is reached (pre-call)."""
+
+
+class S3BudgetExceeded(Exception):
+    """Raised by background S3 work when the daily S3 budget is reached (soft pause).
+
+    Manual operations deliberately catch/bypass this: the quota is a bill guard for
+    automatic background work, not a hard wall on user-requested writes.
+    """
 
 
 def _load_device_id() -> str:
@@ -50,6 +62,13 @@ def _load_device_id() -> str:
 
 def _today() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+def _next_utc_midnight() -> str:
+    """ISO timestamp for the next UTC day boundary (when soft quotas reset)."""
+    now = datetime.now(UTC)
+    reset = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
+    return reset.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 _S3_OPS = ["put", "get", "del", "list", "head", "copy"]
@@ -207,21 +226,30 @@ class S3Metrics:
 
     @staticmethod
     def merge(pending: dict, remote: dict, device_id: str) -> dict:
+        """Return remote + this device's pending delta without mutating either input.
+
+        This is called by the hot quota guard; a shallow copy here used to reuse the
+        remote device's nested dicts and add the same pending batch again on every
+        read, inflating the budget. Copy only the touched day/device branch.
+        """
         merged = {k: v for k, v in remote.items()} if remote else {}
         for day, data in pending.items():
-            dev = merged.setdefault(day, {}).setdefault(device_id, {})
-            bo = data.get("by_op", {})
-            for op, c in bo.items():
-                sc = dev.setdefault("by_op", {}).setdefault(op, {"count": 0, "bytes": 0})
+            day_data = dict(merged.get(day, {}))
+            dev_old = day_data.get(device_id, {})
+            bo = {op: dict(c) for op, c in dev_old.get("by_op", {}).items()}
+            bs = {scope: {op: dict(c) for op, c in ops.items()} for scope, ops in dev_old.get("by_scope", {}).items()}
+            for op, c in data.get("by_op", {}).items():
+                sc = bo.setdefault(op, {"count": 0, "bytes": 0})
                 sc["count"] += c.get("count", 0)
                 sc["bytes"] += c.get("bytes", 0)
-            bs = data.get("by_scope", {})
-            for scope, ops in bs.items():
-                sd = dev.setdefault("by_scope", {}).setdefault(scope, {})
+            for scope, ops in data.get("by_scope", {}).items():
+                sd = bs.setdefault(scope, {})
                 for op, c in ops.items():
                     so = sd.setdefault(op, {"count": 0, "bytes": 0})
                     so["count"] += c.get("count", 0)
                     so["bytes"] += c.get("bytes", 0)
+            day_data[device_id] = {"by_op": bo, "by_scope": bs}
+            merged[day] = day_data
         return merged
 
     @staticmethod
@@ -263,11 +291,15 @@ class UsageService:
         daily_limit: int = 0,
         device_id: str | None = None,
         s3_metrics: S3Metrics | None = None,
+        daily_s3_ops_limit: int = 30000,
+        daily_s3_bytes_limit: int = 3 * 1024**3,
     ):
         self._storage = storage
         self._limit = int(daily_limit or 0)
         self._device_id = device_id or _load_device_id()
         self._s3 = s3_metrics
+        self._s3_ops_limit = max(0, int(daily_s3_ops_limit or 0))
+        self._s3_bytes_limit = max(0, int(daily_s3_bytes_limit or 0))
         self._lock = asyncio.Lock()
         self._days: dict[str, dict] = {}
         self._s3_remote: dict = {}
@@ -325,6 +357,61 @@ class UsageService:
             raise BudgetExceeded(
                 f"daily token budget reached ({self.today_total()}/{self._limit}); "
                 "new LLM calls are blocked until UTC midnight or budget.daily_token_limit is raised"
+            )
+
+    # ------------------------------------------------------------------
+    # S3 soft quota (bill guard for automatic background work only)
+    # ------------------------------------------------------------------
+
+    def _s3_today_summary(self) -> dict | None:
+        """Today's S3 counters across all devices (remote + this device's pending delta)."""
+        if not self._s3:
+            return None
+        today = _today()
+        pending = self._s3.snapshot()
+        merged = S3Metrics.merge(pending, self._s3_remote, self._device_id) if pending else self._s3_remote
+        device_ids = set(merged.get(today, {}).keys()) | {self._device_id}
+        return S3Metrics.summary(merged, today, device_ids)
+
+    def s3_budget(self) -> dict | None:
+        """Current S3 quota status, or None when S3 metrics are not wired.
+
+        Counters are best-effort (flush cadence 60s), so this is a soft limit: a burst
+        can overshoot slightly before a background loop observes it.
+        """
+        if not self._s3:
+            return None
+        s3_data = self._s3_today_summary() or {}
+        ops = s3_data.get("total_ops", 0)
+        nbytes = s3_data.get("total_bytes", 0)
+        exceeded_dims = []
+        if self._s3_ops_limit > 0 and ops >= self._s3_ops_limit:
+            exceeded_dims.append("ops")
+        if self._s3_bytes_limit > 0 and nbytes >= self._s3_bytes_limit:
+            exceeded_dims.append("bytes")
+        exceeded = bool(exceeded_dims)
+        return {
+            "limits": {"ops": self._s3_ops_limit, "bytes": self._s3_bytes_limit},
+            "today": {"ops": ops, "bytes": nbytes},
+            "exceeded": exceeded,
+            "exceeded_dimensions": exceeded_dims,
+            "paused": ["session_backup", "consolidation_auto"] if exceeded else [],
+            "manual_override": True,
+            "resets_at": _next_utc_midnight(),
+        }
+
+    def s3_exceeded(self) -> bool:
+        status = self.s3_budget()
+        return bool(status and status["exceeded"])
+
+    def s3_guard(self):
+        """Gate for automatic S3-heavy work; manual callers must bypass this."""
+        status = self.s3_budget()
+        if status and status["exceeded"]:
+            dims = ", ".join(status["exceeded_dimensions"])
+            raise S3BudgetExceeded(
+                f"daily S3 budget reached ({dims}); automatic background work is paused until UTC midnight "
+                "or budget.daily_s3_ops_limit / daily_s3_bytes_limit is raised (manual operations still allowed)"
             )
 
     # ------------------------------------------------------------------
@@ -504,6 +591,7 @@ class UsageService:
             merged = S3Metrics.merge(pending, self._s3_remote, self._device_id) if pending else self._s3_remote
             device_ids = set(merged.get(today, {}).keys()) | {self._device_id}
             s3_data = S3Metrics.summary(merged, today, device_ids)
+            result["s3_budget"] = self.s3_budget()
             if s3_data:
                 result["s3"] = s3_data
                 # Daily history parallel to the token "days" array: today (merged live

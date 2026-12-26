@@ -215,6 +215,25 @@ class AgentStoreConfig:
         return int(self.budget.get("daily_token_limit", 0) or 0)
 
     @property
+    def daily_s3_ops_limit(self) -> int:
+        """Daily S3 operation cap across all devices (UTC day, soft quota).
+
+        0 = unlimited. Only automatic background work (session backup, consolidation)
+        is paused at the limit; interactive memory operations and manual commands stay
+        available.
+        """
+        return max(0, int(self.budget.get("daily_s3_ops_limit", 30000) or 0))
+
+    @property
+    def daily_s3_bytes_limit(self) -> int:
+        """Daily S3 payload-byte cap across all devices (UTC day, soft quota).
+
+        Default 3 GiB. 0 = unlimited. Counts the bytes AgentStore itself moves (payload
+        bytes), not the provider bill (which also includes request overhead).
+        """
+        return max(0, int(self.budget.get("daily_s3_bytes_limit", 3 * 1024**3) or 0))
+
+    @property
     def artifacts(self) -> dict:
         return self._config.get("artifacts", {})
 

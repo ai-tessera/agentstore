@@ -31,6 +31,11 @@ def _backup_trigger(client=None, url: str = typer.Option(None, "--url")):
         f"[green]✅ Backup complete[/green]: new {data.get('synced', 0)}, "
         f"skipped {data.get('skipped', 0)}, errors {len(data.get('errors', []))}"
     )
+    if data.get("s3_budget_exceeded"):
+        err.print(
+            "[yellow]S3 budget exceeded: automatic backups are paused until UTC midnight; "
+            "this manual backup was allowed[/yellow]"
+        )
     for e in data.get("errors", []):
         err.print(f"[red]  - {e}[/red]")
     if data.get("errors"):

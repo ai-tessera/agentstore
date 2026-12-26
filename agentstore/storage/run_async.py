@@ -1,6 +1,7 @@
 """Forked from cognee/infrastructure/utils/run_async.py (Apache 2.0)"""
 
 import asyncio
+import contextvars
 import inspect
 from collections.abc import Callable
 from concurrent.futures import Executor
@@ -28,4 +29,8 @@ async def run_async(
     else:
         pfunc = partial(func, *args, **kwargs)
 
-    return await loop.run_in_executor(executor, pfunc)
+    # Propagate contextvars into the executor thread: S3 scope attribution and other
+    # per-request contexts must survive the boto3 offload. Changes made inside the
+    # thread remain local to that copied context.
+    ctx = contextvars.copy_context()
+    return await loop.run_in_executor(executor, ctx.run, pfunc)
