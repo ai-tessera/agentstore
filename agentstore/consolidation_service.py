@@ -12,6 +12,7 @@ trail
 """
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -19,6 +20,7 @@ import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
+from typing import Any
 
 from .episode import (
     CHUNK_SIZE,
@@ -63,6 +65,13 @@ from .rule import (
 from .usage import BudgetExceeded, current_scope
 
 logger = logging.getLogger(__name__)
+
+RULES_V2_SCHEMA = 2
+RULES_V2_SHARDS = 64
+RULES_MEMBER_HASH_BYTES = 8
+RULES_V2_PREFIX = "consolidation/rules-v2"
+RULES_V2_MANIFEST = f"{RULES_V2_PREFIX}/manifest.json"
+RULES_V1_PATH = "consolidation/rules-state.json"
 
 DEFAULTS = {
     "enabled": True,
@@ -206,13 +215,16 @@ class ConsolidationService:
         self._touched_rules: set[str] = set()
         self._touched_tasks: set[str] = set()
         self._touched_profiles: set[str] = set()
-        # 2b: legacy "rules" key of the main state.json pending drain into the split file
-        # (refreshed by _load_state; written to rules-state.json on the next save)
+        # Legacy "rules" key of the main state.json pending drain into v2 shards
+        # (refreshed by _load_state; drained on the next ensure/save)
         self._drained_legacy_rules: dict = {}
-        # Etag-cached parsed copy of consolidation/rules-state.json (populated on first
-        # _ensure_rules_loaded; HEAD-only probe skips the ~20MB body while unchanged)
+        # 2c: rules live in 64 CAS shards under consolidation/rules-v2/. Per-shard etags
+        # let a rules round HEAD 64 tiny objects and GET only changed shards.
         self._rules_cache: dict | None = None
-        self._rules_cache_etag: str | None = None
+        self._rules_shard_cache: dict[int, dict] = {}
+        self._rules_shard_etags: dict[int, str | None] = {}
+        self._rules_manifest_present = False
+        self._rules_migration_ok = True
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._llm = None
@@ -370,97 +382,299 @@ class ConsolidationService:
                 state = json.loads(f.read().decode("utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             state = {"sessions": {}, "totals": {"runs": 0, "episodes": 0}}
-        # 2b rules split: rules entries persist in consolidation/rules-state.json (~20MB+,
-        # thousands of slim entries). The body is NOT read here -- idle rounds (no executed
-        # rules pass, no status/gc query) never need it, and unconditional loading was the
-        # dominant S3 read of the whole service. Consumers call _ensure_rules_loaded().
+        # 2c rules shards: rules persist in consolidation/rules-v2/shards/*.json (64 tiny
+        # CAS objects). Nothing is read here -- idle rounds (no executed rules pass, no
+        # status/gc query) never need rule bodies. Consumers call _ensure_rules_loaded().
         # The main file's legacy "rules" key is drained PERPETUALLY (old-version devices
         # may keep re-populating it with fat entries via their union-merge saves).
         legacy_rules = state.get("rules") or {}
         self._drained_legacy_rules = dict(legacy_rules)
         return state
 
-    async def _ensure_rules_loaded(self, state: dict) -> None:
-        """Lazy union of consolidation/rules-state.json into state["rules"], etag-cached.
-
-        Cache invariant: (etag, parsed rules) from the last successful read or union-save;
-        _save_rules_split refreshes it on success and invalidates on CAS failure. A HEAD
-        probe skips the body entirely while unchanged; a remote writer (other device)
-        rotates the etag and forces a refetch, preserving multi-device union semantics.
-        """
+    @staticmethod
+    def _rule_shard_id(fp: str) -> int:
         try:
-            etag = await self._storage.head_etag("consolidation/rules-state.json")
-        except FileNotFoundError:
-            etag = None
-        if etag == self._rules_cache_etag and self._rules_cache is not None:
-            split_rules = self._rules_cache
-        else:
+            return int(fp[:2], 16) & (RULES_V2_SHARDS - 1)
+        except ValueError:
+            return int(hashlib.sha256(fp.encode()).hexdigest()[:2], 16) & (RULES_V2_SHARDS - 1)
+
+    @staticmethod
+    def _rule_shard_path(shard_id: int) -> str:
+        return f"{RULES_V2_PREFIX}/shards/{shard_id:02x}.json"
+
+    @staticmethod
+    def _hash_member(member_id: Any) -> str:
+        return hashlib.sha256(str(member_id).encode()).digest()[:RULES_MEMBER_HASH_BYTES].hex()
+
+    @classmethod
+    def _member_hashes(cls, member_ids: list) -> list[str]:
+        return sorted({cls._hash_member(m) for m in member_ids})
+
+    @classmethod
+    def _entry_member_set(cls, entry: dict) -> set[str]:
+        hashes = entry.get("member_hashes")
+        if hashes is not None:
+            return set(hashes)
+        return {cls._hash_member(m) for m in (entry.get("member_ids") or [])}
+
+    @classmethod
+    def _encode_rule_entry(cls, entry: dict) -> dict:
+        out = dict(entry)
+        hashes = out.pop("member_hashes", None)
+        if hashes is None:
+            legacy = out.pop("member_ids", None)
+            hashes = cls._member_hashes(legacy) if legacy is not None else None
+        if hashes is not None:
+            raw = b"".join(bytes.fromhex(h) for h in sorted(set(hashes)))
+            out["m"] = base64.b64encode(raw).decode("ascii")
+        for key in ("text", "topic", "refs", "member_ids"):
+            out.pop(key, None)
+        return out
+
+    @classmethod
+    def _decode_rule_entry(cls, entry: dict) -> dict:
+        out = dict(entry)
+        encoded = out.pop("m", None)
+        if encoded:
             try:
-                content, new_etag = await self._storage.read_with_etag("consolidation/rules-state.json")
-                split = json.loads(content)
-                split_rules = split.get("rules") or {}
-                etag = new_etag
+                raw = base64.b64decode(encoded, validate=True)
+                if len(raw) % RULES_MEMBER_HASH_BYTES:
+                    raise ValueError("member hash payload is not aligned")
+                hashes = [
+                    raw[i : i + RULES_MEMBER_HASH_BYTES].hex() for i in range(0, len(raw), RULES_MEMBER_HASH_BYTES)
+                ]
+            except (ValueError, TypeError):
+                logger.warning("Ignoring corrupt rules-v2 member hash payload for %s", entry.get("rule_id"))
+                hashes = []
+        elif out.get("member_ids") is not None:
+            hashes = cls._member_hashes(out.get("member_ids") or [])
+        else:
+            hashes = []
+        for key in ("text", "topic", "refs", "member_ids"):
+            out.pop(key, None)
+        out["member_hashes"] = sorted(set(hashes))
+        return out
+
+    def _encode_shard_body(self, shard_id: int, rules: dict) -> str:
+        body = {
+            "schema": RULES_V2_SCHEMA,
+            "shard": shard_id,
+            "rules": {fp: self._encode_rule_entry(entry) for fp, entry in rules.items()},
+        }
+        return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+    def _decode_shard_body(self, content: str) -> dict:
+        data = json.loads(content)
+        return {fp: self._decode_rule_entry(entry) for fp, entry in (data.get("rules") or {}).items()}
+
+    async def _head_optional(self, path: str) -> str | None:
+        try:
+            return await self._storage.head_etag(path)
+        except FileNotFoundError:
+            return None
+
+    async def _read_shard(self, shard_id: int) -> tuple[dict, str | None]:
+        try:
+            content, etag = await self._storage.read_with_etag(self._rule_shard_path(shard_id))
+            return self._decode_shard_body(content), etag
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}, None
+
+    async def _load_rule_shards(self) -> None:
+        full: dict = {}
+        for shard_id in range(RULES_V2_SHARDS):
+            etag = await self._head_optional(self._rule_shard_path(shard_id))
+            cached = self._rules_shard_cache.get(shard_id)
+            if etag is not None and cached is not None and self._rules_shard_etags.get(shard_id) == etag:
+                shard_rules = cached
+            else:
+                if etag is None:
+                    shard_rules, etag = {}, None
+                else:
+                    shard_rules, etag = await self._read_shard(shard_id)
+                self._rules_shard_cache[shard_id] = shard_rules
+                self._rules_shard_etags[shard_id] = etag
+            full.update(shard_rules)
+        self._rules_cache = full
+
+    async def _write_rule_shard(self, shard_id: int, touched: dict, drained: dict) -> bool:
+        path = self._rule_shard_path(shard_id)
+        for _ in range(3):
+            try:
+                content, etag = await self._storage.read_with_etag(path)
+                remote = self._decode_shard_body(content)
             except (FileNotFoundError, json.JSONDecodeError):
-                split_rules, etag = {}, None
-            self._rules_cache, self._rules_cache_etag = dict(split_rules), etag
+                remote, etag = {}, None
+            merged = {
+                **{k: v for k, v in drained.items() if k not in remote},
+                **remote,
+                **touched,
+            }
+            body = self._encode_shard_body(shard_id, merged)
+            if etag is None:
+                if await self._storage.put_if_absent(path, body):
+                    self._rules_shard_cache[shard_id] = merged
+                    self._rules_shard_etags[shard_id] = await self._head_optional(path)
+                    return True
+                continue
+            if merged == remote:
+                self._rules_shard_cache[shard_id] = merged
+                self._rules_shard_etags[shard_id] = etag
+                return True
+            ok, new_etag = await self._storage.put_if_match(path, body, etag)
+            if ok:
+                self._rules_shard_cache[shard_id] = merged
+                self._rules_shard_etags[shard_id] = new_etag or None
+                return True
+        logger.warning("Rules v2 shard %02x merge write 3 collisions (self-heals next round)", shard_id)
+        return False
+
+    async def _ensure_manifest(self) -> bool:
+        if await self._head_optional(RULES_V2_MANIFEST) is not None:
+            return True
+        body = json.dumps(
+            {
+                "schema": RULES_V2_SCHEMA,
+                "shards": RULES_V2_SHARDS,
+                "hash_bytes": RULES_MEMBER_HASH_BYTES,
+                "created_at": time.time(),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        try:
+            if await self._storage.put_if_absent(RULES_V2_MANIFEST, body):
+                return True
+            return await self._head_optional(RULES_V2_MANIFEST) is not None
+        except Exception as e:
+            logger.warning("Rules v2 manifest write failed: %s", e)
+            return False
+
+    async def _migrate_rule_shards(self, rules: dict) -> bool:
+        groups: dict[int, dict] = {}
+        for fp, entry in rules.items():
+            groups.setdefault(self._rule_shard_id(fp), {})[fp] = entry
+        ok = True
+        for shard_id in range(RULES_V2_SHARDS):
+            if not await self._write_rule_shard(shard_id, groups.get(shard_id, {}), {}):
+                ok = False
+        if not ok:
+            return False
+        if not await self._ensure_manifest():
+            return False
+        self._rules_cache = dict(rules)
+        self._rules_manifest_present = True
+        return True
+
+    async def _ensure_rules_loaded(self, state: dict) -> None:
+        """Load per-fp rules from 64 v2 CAS shards, or migrate v1/main legacy once.
+
+        v2 shard files are tiny (~110KB avg at 4.2k fps); a HEAD per shard skips the body
+        while unchanged. Legacy files are migration input only and stay untouched for
+        rollback.
+        """
+        manifest_etag = await self._head_optional(RULES_V2_MANIFEST)
+        if manifest_etag is None:
+            legacy = state.get("rules") or {}
+            v1_rules = {}
+            try:
+                content, _ = await self._storage.read_with_etag(RULES_V1_PATH)
+                v1_rules = {
+                    fp: self._decode_rule_entry(entry) for fp, entry in (json.loads(content).get("rules") or {}).items()
+                }
+            except (FileNotFoundError, json.JSONDecodeError):
+                pass
+            merged = {**legacy, **v1_rules}
+            # Late callers (save/gc) already hold loaded/touched entries; a lost or not-yet-
+            # written manifest must not drop them. Only touched entries overlay legacy here,
+            # so v1 still wins over the main legacy key on first load.
+            current = state.get("rules") or {}
+            for fp in self._touched_rules:
+                if fp in current:
+                    merged[fp] = current[fp]
+            if merged:
+                self._rules_migration_ok = await self._migrate_rule_shards(merged)
+            else:
+                self._rules_migration_ok = True
+                self._rules_cache = {}
+                self._rules_shard_cache = {}
+                self._rules_shard_etags = {}
+            self._rules_manifest_present = await self._head_optional(RULES_V2_MANIFEST) is not None
+            if self._rules_manifest_present:
+                self._rules_migration_ok = True
+            state["rules"] = dict(self._rules_cache or merged)
+            return
+        self._rules_manifest_present = True
+        self._rules_migration_ok = True
+        await self._load_rule_shards()
+        full = self._rules_cache or {}
+        # Perpetual drain: an old-version device can still re-populate the main legacy key.
+        # Fill only absent fps so canonical v2 entries always win.
         legacy = state.get("rules") or {}
-        if legacy or split_rules:
-            state["rules"] = {**legacy, **split_rules}
+        drained = {fp: entry for fp, entry in legacy.items() if fp not in full and fp not in self._touched_rules}
+        if drained:
+            by_shard: dict[int, dict] = {}
+            for fp, entry in drained.items():
+                by_shard.setdefault(self._rule_shard_id(fp), {})[fp] = entry
+            for shard_id, entries in by_shard.items():
+                await self._write_rule_shard(shard_id, {}, entries)
+            full = {**drained, **full}
+            self._rules_cache = full
+        current = state.get("rules") or {}
+        for fp in self._touched_rules:
+            if fp in current:
+                full[fp] = current[fp]
+        self._rules_cache = full
+        state["rules"] = dict(full)
 
     async def _save_rules_split(self, state: dict) -> bool:
-        """2b split write: touched rules + drained legacy rules persist to
-        consolidation/rules-state.json via union CAS (never blind-overwrite: remote entries
-        from other devices are preserved; our touched entries win over drained legacy on
-        collision). Gated on having anything to write. Retries 3x on etag conflict; returns
-        False when the write could not land -- the caller then preserves the main file's
-        legacy rules so the drain self-heals next run instead of being silently wiped.
+        """Persist touched + drained rules to 64 v2 shards via per-shard union CAS.
+
+        A shard write failure returns False so _save_state keeps the main legacy key for
+        self-heal. Partial shard writes are safe: every touched entry is idempotent.
         """
-        if self._touched_rules:
+        if self._touched_rules or self._drained_legacy_rules:
             await self._ensure_rules_loaded(state)
+        if not self._rules_migration_ok:
+            # Never create the v2 manifest while a legacy shard is still missing: a manifest
+            # would make future loads ignore the untouched legacy file. Keep main legacy so
+            # the next round retries the full migration.
+            self._rules_cache = None
+            self._rules_shard_cache.clear()
+            self._rules_shard_etags.clear()
+            return False
         touched = {fp: state["rules"][fp] for fp in self._touched_rules if fp in state.get("rules", {})}
         body_rules = {**self._drained_legacy_rules, **touched}
         if not body_rules:
             return True
-        for _ in range(3):
-            try:
-                content, etag = await self._storage.read_with_etag("consolidation/rules-state.json")
-                remote = json.loads(content)
-            except (FileNotFoundError, json.JSONDecodeError):
-                remote, etag = {"rules": {}}, None
-            remote_rules = remote.get("rules", {})
-            merged = {
-                "rules": {
-                    # Drained legacy fills only keys ABSENT remotely: an old-version device
-                    # can re-populate the main key with a fat copy of a fingerprint that
-                    # already has a NEWER slim entry in the split (e.g. carrying
-                    # status=superseded) -- the split copy must win on collision; touched
-                    # entries (this round's authoritative writes) always take priority.
-                    **{k: v for k, v in self._drained_legacy_rules.items() if k not in remote_rules},
-                    **remote_rules,
-                    **touched,
-                }
-            }
-            body = json.dumps(merged, ensure_ascii=False, indent=2)
-            if etag is None:
-                if await self._storage.put_if_absent("consolidation/rules-state.json", body):
-                    # Creation path returns no etag; a cheap HEAD keeps the cache warm
-                    # without re-reading the ~20MB body back.
-                    self._rules_cache = dict(merged["rules"])
-                    try:
-                        self._rules_cache_etag = await self._storage.head_etag("consolidation/rules-state.json")
-                    except FileNotFoundError:
-                        self._rules_cache_etag = None
-                    return True
-                continue  # Another device pre-created -> re-read and merge
-            ok, new_etag = await self._storage.put_if_match("consolidation/rules-state.json", body, etag)
-            if ok:
-                self._rules_cache = dict(merged["rules"])
-                self._rules_cache_etag = new_etag or None
-                return True
-        logger.warning("Rules split merge write 3 collisions (this run's rule records self-heal next run)")
-        # CAS failed: local cache may carry unsaved mutations -- force refetch next time
-        self._rules_cache, self._rules_cache_etag = None, None
-        return False
+        touched_by_shard: dict[int, dict] = {}
+        drained_by_shard: dict[int, dict] = {}
+        for fp, entry in touched.items():
+            touched_by_shard.setdefault(self._rule_shard_id(fp), {})[fp] = entry
+        for fp, entry in self._drained_legacy_rules.items():
+            drained_by_shard.setdefault(self._rule_shard_id(fp), {})[fp] = entry
+        ok = True
+        for shard_id in sorted(set(touched_by_shard) | set(drained_by_shard)):
+            if not await self._write_rule_shard(
+                shard_id,
+                touched_by_shard.get(shard_id, {}),
+                drained_by_shard.get(shard_id, {}),
+            ):
+                ok = False
+        if not ok:
+            # Invalidate the shard cache too: state entries are the same objects mutated in
+            # place by flows like alias/status; a surviving cache would serve unpersisted
+            # mutations after the next HEAD-only load.
+            self._rules_cache = None
+            self._rules_shard_cache.clear()
+            self._rules_shard_etags.clear()
+            return False
+        if not await self._ensure_manifest():
+            return False
+        if self._rules_cache is None:
+            self._rules_cache = {}
+        self._rules_cache.update(body_rules)
+        return True
 
     async def _save_state(self, state: dict):
         """Merge write (global dimension): read remote -> merge locally-touched records -> CAS write back (3 retries)
@@ -468,9 +682,9 @@ class ConsolidationService:
         Each sid record is authoritatively written by the device that processed it; totals use max as an approximate
         non-loss approach (approximate under multi-device concurrency, exact in single-device scenarios).
 
-        2b: rules entries no longer live in this file -- they are union-written to
-        consolidation/rules-state.json FIRST (crash-safe: split success before the main
-        wipe; a failed split write keeps the main legacy rules so nothing is lost). The main
+        2c: rules entries no longer live in this file -- they are union-written to 64
+        consolidation/rules-v2 shards FIRST (crash-safe: shard success before the main
+        wipe; a failed shard write keeps the main legacy rules so nothing is lost). The main
         file always writes rules:{} on success; old-version devices re-populating the legacy
         key are perpetually re-drained on our next load/save.
         """
@@ -517,7 +731,7 @@ class ConsolidationService:
             local_newer = (body_state["last_run"] or 0) >= (remote.get("last_run") or 0)
             merged = {
                 "sessions": {**remote.get("sessions", {}), **body_state["sessions"]},
-                # 2b: rules persist in the split file; entries drained at load-time or
+                # 2c: rules persist in v2 shards; entries drained at load-time or
                 # touched this round are wiped from the main key. Remote entries we did NOT
                 # see at load (e.g. written by an old-version device between our load and
                 # this CAS -- F1 race) are PRESERVED here and drained on the next load
@@ -969,10 +1183,11 @@ class ConsolidationService:
                     continue
                 # Existing rule merge (single-rule path only; multi-rule already has per-item multi_fp idempotent)
                 if max_rules <= 1:
+                    member_hashes = set(self._member_hashes(member_ids))
                     donors = [
                         k
                         for k, v in rules_state.items()
-                        if v.get("status") != "superseded" and len(set(member_ids) & set(v.get("member_ids", []))) >= 2
+                        if v.get("status") != "superseded" and len(member_hashes & self._entry_member_set(v)) >= 2
                     ]
                     if donors:
                         donors.sort(key=lambda k: rules_state[k].get("created_at") or 0)
@@ -1320,14 +1535,14 @@ class ConsolidationService:
         md = mem.get("metadata") or {}
         return {"text": mem.get("memory") or "", "topic": md.get("topic") or "", "refs": md.get("refs") or []}
 
-    @staticmethod
-    def _slim_rule_entry(rule_id: str, member_ids: list, prompt_version: str, polarity: str) -> dict:
-        """Slim state (2a) canonical rule entry shape: {rule_id, member_ids, prompt_version,
-        polarity, created_at}. status/superseded_by/alias_fps are added lazily by the flows
-        that need them. Legacy fat entries (text/topic/refs) remain readable via .get()."""
+    @classmethod
+    def _slim_rule_entry(cls, rule_id: str, member_ids: list, prompt_version: str, polarity: str) -> dict:
+        """Slim state (2c) entry shape: {rule_id, member_hashes, prompt_version, polarity,
+        created_at}. Member ids are stored as sorted 8-byte SHA-256 prefixes; status/
+        superseded_by/alias_fps are added lazily by the flows that need them."""
         return {
             "rule_id": rule_id,
-            "member_ids": sorted(member_ids),
+            "member_hashes": cls._member_hashes(member_ids),
             "prompt_version": prompt_version,
             "polarity": polarity,
             "created_at": time.time(),
@@ -1453,15 +1668,16 @@ class ConsolidationService:
                 # rules pass has its own donor logic). Threshold max(3, 60%): 43-member cluster drift
                 # of 1-2 members always hits; 5-member new topic cluster sharing 2 members not falsely absorbed.
                 absorb_key, absorb_overlap = None, 0
+                member_hashes = set(self._member_hashes(member_ids))
                 for k, v in rules_state.items():
                     if v.get("prompt_version") != DIRECTIVE_PROMPT_VERSION or v.get("status") == "superseded":
                         continue
-                    overlap = len(set(member_ids) & set(v.get("member_ids") or []))
+                    overlap = len(member_hashes & self._entry_member_set(v))
                     if overlap > absorb_overlap:
                         absorb_key, absorb_overlap = k, overlap
                 if absorb_key and absorb_overlap >= max(3, int(len(member_ids) * 0.6)):
                     entry = rules_state[absorb_key]
-                    entry["member_ids"] = sorted(set(entry.get("member_ids") or []) | set(member_ids))
+                    entry["member_hashes"] = sorted(self._entry_member_set(entry) | member_hashes)
                     self._record_fp_alias(entry, fp)
                     self._touched_rules.add(absorb_key)
                     out["skipped"].append(
@@ -2428,49 +2644,89 @@ class ConsolidationService:
         if dry_run or (not pruned_rules and not pruned_tasks):
             return plan
 
-        # Independent CAS write: replay pruning on the latest remote of BOTH files (2b: rules
-        # live in the split file; legacy copies may linger in the main state.json). 3 retries
-        # on conflict, same strategy as _save_state.
+        # Independent CAS write: replay pruning on the latest main state (legacy rules +
+        # tasks) and on each touched v2 shard (2c). 3 retries on conflict, same strategy
+        # as _save_state.
         any_attempted = False  # at least one file needed a prune write
         any_landed = False  # at least one prune write actually persisted
-        for target, prune_tasks in (("consolidation/state.json", True), ("consolidation/rules-state.json", False)):
+        target = "consolidation/state.json"
+        for _ in range(3):
+            try:
+                content, etag = await self._storage.read_with_etag(target)
+                remote = json.loads(content)
+            except (FileNotFoundError, json.JSONDecodeError):
+                logger.info("gc: %s absent/invalid, nothing to prune", target)
+                break
+            changed = False
+            for fp in pruned_rules:
+                if (remote.get("rules") or {}).pop(fp, None) is not None:
+                    changed = True
+            for sid in pruned_tasks:
+                if (remote.get("tasks") or {}).pop(sid, None) is not None:
+                    changed = True
+            if not changed:
+                break
+            any_attempted = True
+            body = json.dumps(remote, ensure_ascii=False, indent=2)
+            if etag is None:
+                if await self._storage.put_if_absent(target, body):
+                    any_landed = True
+                    break
+                continue
+            ok, _ = await self._storage.put_if_match(target, body, etag)
+            if ok:
+                any_landed = True
+                logger.info(
+                    "gc: pruned %d legacy rules + %d tasks from %s",
+                    len(pruned_rules),
+                    len(pruned_tasks),
+                    target,
+                )
+                break
+        else:
+            logger.warning("gc merge write 3 collisions on %s (abandon this round, retry idempotent)", target)
+            return {**plan, "written": False, "error": "CAS conflict"}
+
+        shards: dict[int, set[str]] = {}
+        for fp in pruned_rules:
+            shards.setdefault(self._rule_shard_id(fp), set()).add(fp)
+        for shard_id, fps in sorted(shards.items()):
+            path = self._rule_shard_path(shard_id)
             for _ in range(3):
                 try:
-                    content, etag = await self._storage.read_with_etag(target)
-                    remote = json.loads(content)
+                    content, etag = await self._storage.read_with_etag(path)
+                    remote = self._decode_shard_body(content)
                 except (FileNotFoundError, json.JSONDecodeError):
-                    logger.info("gc: %s absent/invalid, nothing to prune", target)
+                    logger.info("gc: %s absent/invalid, nothing to prune", path)
                     break
                 changed = False
-                for fp in pruned_rules:
-                    if (remote.get("rules") or {}).pop(fp, None) is not None:
+                for fp in fps:
+                    if remote.pop(fp, None) is not None:
                         changed = True
-                if prune_tasks:
-                    for sid in pruned_tasks:
-                        if (remote.get("tasks") or {}).pop(sid, None) is not None:
-                            changed = True
                 if not changed:
                     break
                 any_attempted = True
-                body = json.dumps(remote, ensure_ascii=False, indent=2)
+                body = self._encode_shard_body(shard_id, remote)
                 if etag is None:
-                    if await self._storage.put_if_absent(target, body):
+                    if await self._storage.put_if_absent(path, body):
                         any_landed = True
+                        self._rules_shard_cache[shard_id] = remote
+                        self._rules_shard_etags[shard_id] = await self._head_optional(path)
                         break
                     continue
-                ok, _ = await self._storage.put_if_match(target, body, etag)
+                ok, new_etag = await self._storage.put_if_match(path, body, etag)
                 if ok:
                     any_landed = True
-                    logger.info(
-                        "gc: pruned %d rules%s from %s",
-                        len(pruned_rules),
-                        f" + {len(pruned_tasks)} tasks" if prune_tasks else "",
-                        target,
-                    )
+                    self._rules_shard_cache[shard_id] = remote
+                    self._rules_shard_etags[shard_id] = new_etag or None
+                    logger.info("gc: pruned %d rules from rules-v2 shard %02x", len(fps), shard_id)
                     break
             else:
-                logger.warning("gc merge write 3 collisions on %s (abandon this round, retry idempotent)", target)
+                logger.warning("gc merge write 3 collisions on %s (abandon this round, retry idempotent)", path)
                 return {**plan, "written": False, "error": "CAS conflict"}
+            if self._rules_cache is not None:
+                for fp in fps:
+                    self._rules_cache.pop(fp, None)
         # written is True only when something landed or nothing needed pruning anywhere;
         # a vanish/delete race between load and write (no CAS landed) must not be reported
         # as persisted.

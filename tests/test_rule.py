@@ -814,16 +814,17 @@ class TestRulesPass:
 
     @pytest.mark.asyncio
     async def test_state_entries_are_slim(self, env, monkeypatch):
-        """2a slim-shape pin: newly written rule entries carry only
-        {rule_id, member_ids, prompt_version, polarity, created_at} -- no duplicated
-        text/topic/refs (per-entry ~3KB state bloat removal)."""
+        """2c slim-shape pin: newly written rule entries carry only
+        {rule_id, member_hashes, prompt_version, polarity, created_at} -- no duplicated
+        text/topic/refs/member_ids (per-entry ~3KB state bloat removal)."""
         svc, service = env
         monkeypatch.setattr(svc, "_call_llm", lambda prompt: GOOD_RULE_LLM)
         state = {}
         out = await svc._rules_pass(state)
         assert out["generalized"] == 2
         for entry in state["rules"].values():
-            assert set(entry.keys()) == {"rule_id", "member_ids", "prompt_version", "polarity", "created_at"}
+            assert set(entry.keys()) == {"rule_id", "member_hashes", "prompt_version", "polarity", "created_at"}
+            assert entry["member_hashes"] == sorted(entry["member_hashes"])
 
     @pytest.mark.asyncio
     async def test_superseded_never_donor_again(self, env, monkeypatch):
