@@ -56,7 +56,6 @@ plugins/opencode/opencode-skills/agentstore-search/SKILL.md 3
 plugins/opencode/opencode-skills/agentstore-status/SKILL.md 17
 plugins/opencode/opencode-skills/agentstore-tour/SKILL.md 8
 plugins/opencode/package.json 1
-plugins/opencode/plugin.test.ts 27
 .pre-commit-config.yaml 2
 README.md 2
 scripts/benchmark/ingest_parallel.py 2

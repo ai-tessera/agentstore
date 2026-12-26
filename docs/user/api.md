@@ -30,19 +30,20 @@ All errors are JSON `{"detail": "..."}` — never a bare 500 HTML page.
 
 ## 3. Endpoint map
 
-**Memories (Mem0 v3/v1-compatible)**
+**Mem0 platform compatibility (v3/v1): memories, entities, events**
 
-| Method & path                    | Purpose                                                                     |
-| -------------------------------- | --------------------------------------------------------------------------- |
-| `POST /v3/memories/add/`         | Write conversation messages + distill memories (see §4.1)                   |
-| `POST /v3/memories/search/`      | Hybrid semantic search (see §4.2)                                           |
-| `POST /v3/memories/`             | List memories — **POST, not GET** (mem0 quirk; `page`/`page_size` optional) |
-| `GET /v1/memories/{id}/`         | Get one memory                                                              |
-| `PUT /v1/memories/{id}/`         | Update text/metadata (`{"text": ...}` or `{"data": ...}`)                   |
-| `DELETE /v1/memories/{id}/`      | Delete one memory                                                           |
-| `DELETE /v1/memories/?user_id=`  | Delete **all** memories of a user                                           |
-| `GET /v1/memories/{id}/history/` | Change history of a memory                                                  |
-| `GET /v1/event/{event_id}/`      | Async-event stub — always `{"status":"completed"}` (writes are sync)        |
+| Method & path                    | Purpose                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `POST /v3/memories/add/`         | Write conversation messages + distill memories (see §4.1)                                         |
+| `POST /v3/memories/search/`      | Hybrid semantic search (see §4.2)                                                                 |
+| `POST /v3/memories/`             | List memories — **POST, not GET** (mem0 quirk; `page`/`page_size` optional)                       |
+| `GET /v1/memories/{id}/`         | Get one memory                                                                                    |
+| `PUT /v1/memories/{id}/`         | Update text/metadata (`{"text": ...}` or `{"data": ...}`)                                         |
+| `DELETE /v1/memories/{id}/`      | Delete one memory                                                                                 |
+| `DELETE /v1/memories/?user_id=`  | Delete **all** memories of a user                                                                 |
+| `GET /v1/memories/{id}/history/` | Change history of a memory                                                                        |
+| `GET /v1/event/{event_id}/`      | Async-event stub — always `{"status":"completed"}` (writes are sync)                              |
+| `GET /v1/entities/`              | Mem0 `AllUsers` envelope: `count` + `{type,name,totalMemories}` rows; `page`/`page_size` optional |
 
 **Sessions (AgentStore extensions)**
 

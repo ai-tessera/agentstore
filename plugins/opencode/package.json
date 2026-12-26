@@ -38,6 +38,7 @@
     "type": "plugin",
     "hooks": [
       "config",
+      "event",
       "chat.message",
       "tool.execute.before",
       "tool.execute.after",

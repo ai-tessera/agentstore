@@ -11,6 +11,23 @@ import { join } from "path";
 
 import AgentStorePlugin from "./opencode-mem0";
 import { extractMemories, extractUserText, formatMemLine, relAgeTag, readPortFile } from "./core/entry-utils";
+import {
+  ZH_BATCH_MESSAGE,
+  ZH_CONFIG_BATCH,
+  ZH_IDLE_BATCH,
+  ZH_LONG_MESSAGE,
+  ZH_LONG_PREFIX,
+  ZH_ORIGINAL_QUESTION,
+  ZH_OUT_OF_PROJECT_CONTENT,
+  ZH_PREFERENCE_MESSAGE,
+  ZH_QUESTION,
+  ZH_RECALL_MEMORY,
+  ZH_RECALL_QUERY,
+  ZH_REMEMBER_MESSAGE,
+  ZH_REPORT_TITLE,
+  ZH_RESIDUAL_BATCH,
+  ZH_SHORT_MESSAGE,
+} from "./fixtures.zh";
 
 const HOST = "http://127.0.0.1:9988";
 const originalFetch = globalThis.fetch;
@@ -20,7 +37,7 @@ const originalSettings = process.env.AGENTSTORE_SETTINGS;
 
 type Captured = { url: string; method: string; body: string };
 
-function makeFetch(calls: Captured[], opts: { fail?: boolean } = {}) {
+function makeFetch(calls: Captured[], opts: { fail?: boolean; getAllCount?: number; searchResults?: any[] } = {}) {
   return async (input: any, init: any) => {
     const url = typeof input === "string" ? input : input.toString();
     const body = init?.body ? String(init.body) : "";
@@ -32,7 +49,11 @@ function makeFetch(calls: Captured[], opts: { fail?: boolean } = {}) {
         headers: { "content-type": "application/json" },
       });
     if (url.includes("/v1/ping/")) return json({ status: "ok" });
-    if (url.includes("/v1/memories/") || url.includes("/v3/memories/")) return json({ results: [], count: 0 });
+    if (url.includes("/v3/memories/search/")) return json({ results: opts.searchResults ?? [] });
+    if (url.includes("/v3/memories/add/")) return json({ results: [] });
+    if (url.includes("/v1/memories/") || url.includes("/v3/memories/")) {
+      return json({ results: [], count: opts.getAllCount ?? 0 });
+    }
     if (url.includes("/artifacts"))
       return json({ artifact_id: "art-test0001", type: "md", s3_path: "s3://f/test/art-test0001.md" });
     return json({ results: [] });
@@ -54,7 +75,13 @@ function makeCtx(overrides: Record<string, unknown> = {}) {
 
 async function makePlugin(
   calls: Captured[],
-  opts: { fail?: boolean; settings?: Record<string, unknown>; ctx?: Record<string, unknown> } = {},
+  opts: {
+    fail?: boolean;
+    getAllCount?: number;
+    searchResults?: any[];
+    settings?: Record<string, unknown>;
+    ctx?: Record<string, unknown>;
+  } = {},
 ) {
   process.env.AGENTSTORE_URL = HOST;
   const home = mkdtempSync(join(tmpdir(), "as-plugin-"));
@@ -84,11 +111,11 @@ afterEach(async () => {
 });
 
 describe("chat.message capture pipeline", () => {
-  test("user messages accumulate into batch capture → one mem0.add carries the batch + auto_capture metadata", async () => {
+  test("user messages accumulate into batch capture -> one mem0.add carries the batch + auto_capture metadata", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls);
     // Accumulation gate: default capture_every=10, whole batch submitted at 10 (1st..9th no longer dropped)
-    const texts = Array.from({ length: 10 }, (_, i) => `第${i + 1}条足够长的用户消息`);
+    const texts = Array.from({ length: 10 }, (_, i) => ZH_BATCH_MESSAGE(i));
     for (const text of texts) {
       await hooks["chat.message"]({}, { parts: [{ type: "text", text }] });
     }
@@ -104,25 +131,25 @@ describe("chat.message capture pipeline", () => {
     expect(body).toContain('"infer":true');
   });
 
-  test("capture_every=2 config takes effect → batch capture every 2 messages", async () => {
+  test("capture_every=2 config takes effect -> batch capture every 2 messages", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { settings: { capture_every: 2 } });
-    for (const text of ["配置批第一条用户消息", "配置批第二条用户消息", "配置批第三条用户消息"]) {
+    for (const text of ZH_CONFIG_BATCH) {
       await hooks["chat.message"]({}, { parts: [{ type: "text", text }] });
     }
     await flush();
 
     const adds = calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/"));
     expect(adds.length).toBe(1);
-    expect(adds[0].body).toContain("配置批第一条用户消息");
-    expect(adds[0].body).toContain("配置批第二条用户消息");
-    expect(adds[0].body).not.toContain("配置批第三条用户消息");
+    expect(adds[0].body).toContain(ZH_CONFIG_BATCH[0]);
+    expect(adds[0].body).toContain(ZH_CONFIG_BATCH[1]);
+    expect(adds[0].body).not.toContain(ZH_CONFIG_BATCH[2]);
   });
 
   test("no capture below threshold; residual buffer flushed before compaction", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls);
-    for (const text of ["残余缓冲里的第一条用户消息", "残余缓冲里的第二条用户消息"]) {
+    for (const text of ZH_RESIDUAL_BATCH) {
       await hooks["chat.message"]({}, { parts: [{ type: "text", text }] });
     }
     await flush();
@@ -135,15 +162,15 @@ describe("chat.message capture pipeline", () => {
     await hooks["experimental.session.compacting"]({ sessionID: "ses_compact" }, { context: [] });
     await flush();
     expect(autoAdds().length).toBe(1);
-    expect(autoAdds()[0].body).toContain("残余缓冲里的第一条用户消息");
-    expect(autoAdds()[0].body).toContain("残余缓冲里的第二条用户消息");
+    expect(autoAdds()[0].body).toContain(ZH_RESIDUAL_BATCH[0]);
+    expect(autoAdds()[0].body).toContain(ZH_RESIDUAL_BATCH[1]);
     expect(autoAdds()[0].body).toContain("pre-compaction");
   });
 
   test("overly short messages not captured", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls);
-    await hooks["chat.message"]({}, { parts: [{ type: "text", text: "短" }] });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_SHORT_MESSAGE }] });
     await flush();
     const adds = calls.filter(
       (c) => c.method === "POST" && (c.url.includes("/v1/memories/") || c.url.includes("/v3/memories/")),
@@ -154,12 +181,12 @@ describe("chat.message capture pipeline", () => {
   test("messages over 4000 chars are truncated before capture (token cost cap)", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { settings: { capture_every: 1 } });
-    const long = "足够长的前缀" + "x".repeat(5000);
+    const long = ZH_LONG_PREFIX + "x".repeat(5000);
     await hooks["chat.message"]({}, { parts: [{ type: "text", text: long }] });
     await flush();
     const adds = calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/"));
     expect(adds.length).toBe(1);
-    expect(adds[0].body).toContain("足够长的前缀");
+    expect(adds[0].body).toContain(ZH_LONG_PREFIX);
     // Body must carry the truncated 4000-char text, not the full 5000-char input
     expect(adds[0].body).not.toContain("x".repeat(4001));
   });
@@ -170,10 +197,10 @@ describe("first-message injection", () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls);
     // Trigger init (populates systemContext)
-    await hooks["chat.message"]({}, { parts: [{ type: "text", text: "这是一条足够长的用户消息内容" }] });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_LONG_MESSAGE }] });
     await flush();
 
-    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: "原始问题" }] }];
+    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: ZH_ORIGINAL_QUESTION }] }];
     await hooks["experimental.chat.messages.transform"]({}, { messages });
     expect(messages[0].parts[0].text).toContain("## AgentStore Memory Context");
 
@@ -184,11 +211,84 @@ describe("first-message injection", () => {
   });
 });
 
+describe("Chinese memory capture", () => {
+  test("explicit Chinese remember request injects the memory trigger", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    await hooks["chat.message"](
+      { sessionID: "ses_cn_nudge" },
+      { parts: [{ type: "text", text: ZH_REMEMBER_MESSAGE }] },
+    );
+
+    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: ZH_ORIGINAL_QUESTION }] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    expect(messages[0].parts[0].text).toContain("[MEMORY TRIGGER]");
+  });
+
+  test("bare Chinese preference gets the standing capture policy, not the explicit trigger", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    await hooks["chat.message"](
+      { sessionID: "ses_cn_pref" },
+      { parts: [{ type: "text", text: ZH_PREFERENCE_MESSAGE }] },
+    );
+
+    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: ZH_ORIGINAL_QUESTION }] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    const injected = messages[0].parts[0].text;
+    expect(injected).toContain("Memory capture policy");
+    expect(injected).toContain("in any language, including Chinese");
+    expect(injected).not.toContain("[MEMORY TRIGGER]");
+  });
+});
+
+describe("short-query recall", () => {
+  test("short Chinese query injects relevant memory even when project count is zero", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      getAllCount: 0,
+      searchResults: [{ id: "zh-memory-1", memory: ZH_RECALL_MEMORY, type: "memory" }],
+    });
+    await hooks["chat.message"]({ sessionID: "ses_zh_recall" }, { parts: [{ type: "text", text: ZH_RECALL_QUERY }] });
+
+    const messages = [{ info: { role: "user" }, parts: [{ type: "text", text: ZH_ORIGINAL_QUESTION }] }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages });
+    expect(messages[0].parts[0].text).toContain(ZH_RECALL_MEMORY);
+
+    const searches = calls.filter((c) => c.url.includes("/v3/memories/search/") && c.body.includes(ZH_RECALL_QUERY));
+    expect(searches.length).toBe(1);
+    const autoAdds = calls.filter(
+      (c) => c.method === "POST" && c.url.includes("/v3/memories/add/") && c.body.includes("auto_capture"),
+    );
+    expect(autoAdds.length).toBe(0);
+  });
+});
+
+describe("session idle flush", () => {
+  test("residual buffer is persisted when the session goes idle", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    for (const text of ZH_IDLE_BATCH) {
+      await hooks["chat.message"]({ sessionID: "ses_idle" }, { parts: [{ type: "text", text }] });
+    }
+
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_idle" } } });
+
+    const autoAdds = calls.filter(
+      (c) => c.method === "POST" && c.url.includes("/v3/memories/add/") && c.body.includes("auto_capture"),
+    );
+    expect(autoAdds.length).toBe(1);
+    expect(autoAdds[0].body).toContain(ZH_IDLE_BATCH[0]);
+    expect(autoAdds[0].body).toContain(ZH_IDLE_BATCH[1]);
+    expect(autoAdds[0].body).toContain("session-idle");
+  });
+});
+
 describe("checkpoint task injection scene (F7/#21)", () => {
   test("non-git directory: scene takes ctx.directory, not worktree=/ (same source as restored session records)", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { ctx: { worktree: "/", directory: "/tmp/opencode" } });
-    await hooks["chat.message"]({}, { parts: [{ type: "text", text: "这是一条足够长的用户消息内容" }] });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_LONG_MESSAGE }] });
     await flush();
     const taskCalls = calls.filter((c) => c.url.includes("/tasks/active"));
     expect(taskCalls.length).toBeGreaterThan(0);
@@ -198,7 +298,7 @@ describe("checkpoint task injection scene (F7/#21)", () => {
   test("git repo subdirectory: directory wins over worktree", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { ctx: { worktree: "/repo", directory: "/repo/sub" } });
-    await hooks["chat.message"]({}, { parts: [{ type: "text", text: "这是一条足够长的用户消息内容" }] });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_LONG_MESSAGE }] });
     await flush();
     const taskCalls = calls.filter((c) => c.url.includes("/tasks/active"));
     expect(taskCalls.length).toBeGreaterThan(0);
@@ -211,12 +311,12 @@ describe("degraded robustness", () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { fail: true });
     // Must not throw (all fetches fail)
-    await hooks["chat.message"]({}, { parts: [{ type: "text", text: "这是一条足够长的用户消息内容" }] });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_LONG_MESSAGE }] });
     await flush();
     await hooks["experimental.chat.messages.transform"](
       {},
       {
-        messages: [{ info: { role: "user" }, parts: [{ type: "text", text: "问题" }] }],
+        messages: [{ info: { role: "user" }, parts: [{ type: "text", text: ZH_QUESTION }] }],
       },
     );
   });
@@ -236,12 +336,12 @@ describe("tool hooks", () => {
     await hooks["tool.execute.before"]({ tool: "Write" }, { args: { file_path: "/proj/src/index.ts" } });
   });
 
-  test("in-project file write → artifact_event (infer=false)", async () => {
+  test("in-project file write -> artifact_event (infer=false)", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls);
     await hooks["tool.execute.after"](
       { tool: "Write", args: { file_path: "/proj/docs/report.md" } },
-      { title: "周报", output: "ok" },
+      { title: ZH_REPORT_TITLE, output: "ok" },
     );
     await flush();
     const adds = calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/"));
@@ -251,13 +351,13 @@ describe("tool hooks", () => {
     expect(adds[0].body).toContain("/proj/docs/report.md");
   });
 
-  test("out-of-project doc write → POST /artifacts full save (F8)", async () => {
+  test("out-of-project doc write -> POST /artifacts full save (F8)", async () => {
     const calls: Captured[] = [];
     const hooks = await makePlugin(calls, { ctx: { worktree: "/proj", directory: "/proj" } });
     await hooks["tool.execute.after"](
       {
         tool: "Write",
-        args: { file_path: "/tmp/out.md", content: "工程外测试内容" },
+        args: { file_path: "/tmp/out.md", content: ZH_OUT_OF_PROJECT_CONTENT },
         sessionID: "ses_f8test",
       },
       {},
@@ -265,7 +365,7 @@ describe("tool hooks", () => {
     await flush();
     const artCalls = calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts"));
     expect(artCalls.length).toBe(1);
-    expect(artCalls[0].body).toContain("工程外测试内容");
+    expect(artCalls[0].body).toContain(ZH_OUT_OF_PROJECT_CONTENT);
     expect(artCalls[0].body).toContain("auto-captured");
     expect(artCalls[0].body).toContain("/tmp/out.md");
     const inProject = calls.filter((c) => c.url.includes("/v3/memories/add/") && c.body.includes("artifact_event"));
@@ -340,7 +440,7 @@ describe("pure functions", () => {
     expect(c.created_at).toBeUndefined();
   });
 
-  test("extractUserText：parts 文本拼接 / synthetic 过滤 / message 兜底", () => {
+  test("extractUserText: parts concatenation / synthetic filter / message fallback", () => {
     expect(
       extractUserText(
         {},
@@ -356,13 +456,13 @@ describe("pure functions", () => {
     expect(extractUserText({}, {})).toBe("");
   });
 
-  test("extractMemories 兼容 results 包装与裸数组", () => {
+  test("extractMemories accepts results wrapper and bare array", () => {
     expect(extractMemories({ results: [{ memory: "m", id: "1" }] })[0].memory).toBe("m");
     expect(extractMemories([{ memory: "m2", id: "2" }])[0].memory).toBe("m2");
     expect(extractMemories(null)).toEqual([]);
   });
 
-  test("readPortFile：端口文件存在读端口，缺失回退 null", () => {
+  test("readPortFile: reads port when present, falls back to null", () => {
     const dir = mkdtempSync(join(tmpdir(), "as-port-"));
     expect(readPortFile(dir)).toBeNull();
     const { mkdirSync } = require("fs");

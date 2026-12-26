@@ -502,6 +502,59 @@ async def get_memory_history(memory_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/v1/entities/")
+async def list_entities(page: int | None = None, page_size: int | None = None):
+    """List user/agent/app/run entities that have memories (Mem0 v1 compatible).
+
+    Returns the mem0 ``AllUsers`` envelope: ``count`` + ``results`` where each row
+    carries ``{id, name, type, totalMemories, createdAt, updatedAt, owner}``.
+    ``page``/``page_size`` are optional; omitting both preserves full-list behavior.
+    """
+    service = await get_service()
+    try:
+        groups = await service.list_entities()
+        entity_types = {"users": "user", "agents": "agent", "apps": "app", "runs": "run"}
+        results = [
+            {
+                "id": name,
+                "name": name,
+                "type": entity_types[group],
+                "totalMemories": count,
+                "createdAt": None,
+                "updatedAt": None,
+                "owner": "agentstore",
+            }
+            for group in entity_types
+            for name, count in groups.get(group, {}).items()
+        ]
+        results.sort(key=lambda item: (item["type"], item["name"]))
+        total = len(results)
+
+        if page_size is None and page is None:
+            start, end, page, page_size = 0, total, 1, total
+        else:
+            page = max(1, page or 1)
+            page_size = max(1, min(page_size or 100, 1000))
+            start = (page - 1) * page_size
+            end = start + page_size
+        page_results = results[start:end]
+        next_page = page + 1 if end < total else None
+        previous = page - 1 if page > 1 else None
+
+        return JSONResponse(
+            {
+                "count": total,
+                "page": page,
+                "page_size": page_size,
+                "results": page_results,
+                "next": next_page,
+                "previous": previous,
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 # ==============================================================================
 # AgentStore extension endpoints
 # ==============================================================================

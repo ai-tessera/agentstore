@@ -146,6 +146,39 @@ class TestMem0PlatformCompat:
         assert resp.status_code == 200
         assert resp.json()["status"] == "completed"
 
+    def test_list_entities(self, client):
+        import uuid
+
+        app_id = f"entities-test-{uuid.uuid4().hex[:8]}"
+        add = client.post(
+            "/v3/memories/add/",
+            json={
+                "messages": [{"role": "user", "content": "entity list fixture"}],
+                "user_id": "u1",
+                "app_id": app_id,
+                "infer": False,
+            },
+        )
+        assert add.status_code == 200
+
+        resp = client.get("/v1/entities/")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert {"count", "page", "page_size", "results", "next", "previous"} <= set(data)
+        assert data["count"] == len(data["results"])
+        row = next((r for r in data["results"] if r["type"] == "app" and r["name"] == app_id), None)
+        assert row is not None
+        assert row["id"] == app_id
+        assert row["totalMemories"] >= 1
+
+        p1 = client.get("/v1/entities/", params={"page": 1, "page_size": 1}).json()
+        p2 = client.get("/v1/entities/", params={"page": 2, "page_size": 1}).json()
+        assert p1["count"] == p2["count"] == data["count"]
+        assert len(p1["results"]) == 1
+        assert p1["results"] != p2["results"]
+        assert p1["next"] == 2 and p1["previous"] is None
+        assert p2["previous"] == 1
+
 
 class TestArtifacts:
     """Artifact endpoint tests (_index pointer scheme)"""

@@ -25,6 +25,9 @@ SCOPE=(
   ":(exclude)gitbak/"
   # Vendored/minified static assets (not authored by us)
   ":(exclude)agentstore/static/"
+  # Non-English fixtures live only in explicitly named *.zh.ts / *.zh.py files
+  ":(exclude,glob)**/*.zh.ts"
+  ":(exclude,glob)**/*.zh.py"
 )
 
 # codex-support.md is opted back INTO the gate explicitly (docs/ is otherwise excluded).

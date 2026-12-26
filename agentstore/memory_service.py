@@ -1329,6 +1329,46 @@ class MemoryService:
         await asyncio.to_thread(self._memory.delete_all, user_id=uid)
         return count
 
+    async def list_entities(self) -> dict:
+        """Enumerate user/agent/app/run entities and their memory counts.
+
+        Probes the vector store directly (no user-id filter) collecting up to 10000 rows,
+        then returns ``{group: {entity_id: count}}``. Falls back to mem0 get_all when the
+        provider exposes no list surface.
+        """
+        entities: dict[str, dict[str, int]] = {"users": {}, "agents": {}, "apps": {}, "runs": {}}
+        field_to_key = {"user_id": "users", "agent_id": "agents", "app_id": "apps", "run_id": "runs"}
+
+        def add_meta(meta: dict) -> None:
+            for field, key in field_to_key.items():
+                val = meta.get(field)
+                if val:
+                    entities[key][val] = entities[key].get(val, 0) + 1
+
+        vs = getattr(self._memory, "vector_store", None)
+        list_fn = getattr(vs, "list", None) if vs else None
+        if callable(list_fn):
+            import inspect
+
+            params = inspect.signature(list_fn).parameters
+            kwargs = {}
+            if "filters" in params:
+                kwargs["filters"] = None
+            if "top_k" in params:
+                kwargs["top_k"] = 10000
+            elif "limit" in params:
+                kwargs["limit"] = 10000
+            batches = await asyncio.to_thread(list_fn, **kwargs)
+            for batch in batches or []:
+                for o in batch or []:
+                    add_meta(dict(o.payload or {}))
+        else:
+            results = await asyncio.to_thread(self._memory.get_all, top_k=10000)
+            for r in (results or {}).get("results", []) or []:
+                add_meta(r.get("metadata", {}) or {})
+
+        return {k: dict(sorted(v.items())) for k, v in entities.items()}
+
     # ------------------------------------------------------------------
     # Session cascade delete (T2)
     # ------------------------------------------------------------------

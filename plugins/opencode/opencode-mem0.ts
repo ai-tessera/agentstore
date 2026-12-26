@@ -200,8 +200,18 @@ async function autoSetupCategories(mem0: MemoryClient, apiKey: string): Promise<
   } catch {}
 }
 
+// Chinese memory cues use \u escapes so this source file stays ASCII-only.
+// Explicit remember requests: remember / don't forget / help me remember / note it / keep it.
 const NUDGE_RE =
-  /\b(remember\s+(this|that)|memorize|save\s+this|note\s+(this|that)|don'?t\s+forget|always\s+remember|never\s+forget|keep\s+(this|that)\s+in\s+(mind|memory)|store\s+(this|that))\b/i;
+  /\b(remember\s+(this|that)|memorize|save\s+this|note\s+(this|that)|don'?t\s+forget|always\s+remember|never\s+forget|keep\s+(this|that)\s+in\s+(mind|memory)|store\s+(this|that))\b|(?:\u8bb0\u4f4f|\u522b\u5fd8(?:\u4e86)?|\u4e0d\u8981\u5fd8\u8bb0|\u5e2e\u6211\u8bb0|\u8bb0\u4e00\u4e0b|\u7262\u8bb0|\u7559\u5b58)/i;
+
+// Standing policy: bare preference statements ("I like ...", short Chinese
+// sentences) do not match NUDGE_RE, so the model must still capture them.
+const MEMORY_CAPTURE_POLICY =
+  'Memory capture policy: when the user states a preference, personal fact, habit, goal, or other durable information (in any language, including Chinese), call add_memory immediately before responding. Statements like "I like ..." are durable even without words such as remember. Never say a memory was saved unless the add_memory call succeeded.';
+
+const MEMORY_TRIGGER =
+  "[MEMORY TRIGGER] User asked to remember something. Call add_memory with the user's statement, confidence=1.0, infer=false.";
 
 const RESUME_RE =
   /where\s+(did\s+)?(we|I)\s+(leave|left)\s+off|continue\s+(from\s+)?(where|last)|what\s+were\s+we\s+(working|doing)|pick\s+up\s+where|resume\s+(from\s+|where\s+)|what.s\s+the\s+(current|latest)\s+(state|status)|catch\s+me\s+up|where\s+are\s+we/i;
@@ -395,36 +405,44 @@ const AgentStorePlugin: Plugin = async (ctx, options) => {
     persistCaptureBuffers();
   }
 
-  function flushBuffer(sid: string, reason: string) {
+  async function flushBuffer(sid: string, reason: string) {
     const buf = captureBuffers.get(sid);
     if (!buf || buf.length === 0) return;
     const batch = buf.splice(0, buf.length);
     captureBuffers.delete(sid);
     persistCaptureBuffers();
-    Promise.resolve().then(async () => {
+    try {
+      await mem0.add(
+        batch.map((text) => ({ role: "user", content: text })),
+        {
+          user_id: userId,
+          app_id: appId,
+          metadata: {
+            type: "auto_capture",
+            source: AGENT_SOURCE,
+            confidence: 0.7,
+            session_id: sid,
+            branch,
+            flush_reason: reason,
+          },
+          infer: true,
+        } as any,
+      );
+      stats.adds++;
+    } catch (err: any) {
       try {
-        await mem0.add(
-          batch.map((text) => ({ role: "user", content: text })),
-          {
-            user_id: userId,
-            app_id: appId,
-            metadata: {
-              type: "auto_capture",
-              source: AGENT_SOURCE,
-              confidence: 0.7,
-              session_id: sid,
-              branch,
-              flush_reason: reason,
-            },
-            infer: true,
-          } as any,
-        );
-        stats.adds++;
+        await client.app.log({
+          body: {
+            service: "mem0",
+            level: "error",
+            message: `Capture flush failed (${reason}): ${err?.message ?? String(err)}`,
+          },
+        });
       } catch {}
-    });
+    }
   }
 
-  const systemContext: string[] = [];
+  const systemContext: string[] = [MEMORY_CAPTURE_POLICY];
 
   // Auto-configure coding categories in background (idempotent, never blocks)
   Promise.resolve()
@@ -479,6 +497,12 @@ Identity context (resolved at plugin startup):
   }
 
   return {
+    event: async ({ event }: any) => {
+      if (event?.type !== "session.idle") return;
+      const sid = event?.properties?.sessionID ?? event?.sessionID;
+      if (typeof sid === "string" && sid) await flushBuffer(sid, "session-idle");
+    },
+
     "chat.message": chatMessageHook,
     "experimental.chat.messages.transform": chatMessagesTransformHook,
     "tool.execute.before": toolExecuteBeforeHook,
@@ -835,9 +859,13 @@ Identity context (resolved at plugin startup):
 
   async function chatMessageHook(input: any, output: any) {
     const userText = extractUserText(input, output);
-    if (!userText || userText.length < 10) return;
+    if (!userText) return;
 
     const safeText = lifecycle.prepareUserText(userText);
+    if (!safeText) return;
+    // Short messages are still searched for recall, but only substantive
+    // messages enter the auto-capture buffer.
+    const captureWorthy = safeText.length >= 10;
     const nativeId = typeof input?.sessionID === "string" && input.sessionID ? input.sessionID : null;
     if (nativeId && nativeId !== sessionId) {
       sessionId = nativeId;
@@ -940,9 +968,7 @@ Identity context (resolved at plugin startup):
 
     const hasRemember = NUDGE_RE.test(safeText);
     if (hasRemember) {
-      systemContext.push(
-        "[MEMORY TRIGGER] User asked to remember something. Call add_memory with the user's statement, confidence=1.0, infer=false.",
-      );
+      systemContext.push(MEMORY_TRIGGER);
     }
 
     const hasResume = RESUME_RE.test(safeText);
@@ -980,7 +1006,7 @@ Identity context (resolved at plugin startup):
       } catch {}
     }
 
-    if (!hasResume && memoryCount > 0) {
+    if (!hasResume) {
       try {
         const msgFilters = globalSearch
           ? { OR: [{ user_id: "*" }] }
@@ -998,10 +1024,12 @@ Identity context (resolved at plugin startup):
       } catch {}
     }
 
-    pushToBuffer(sid, safeText);
-    const buf = captureBuffers.get(sid);
-    if (buf && buf.length >= loadCaptureEvery()) {
-      flushBuffer(sid, "threshold");
+    if (captureWorthy) {
+      pushToBuffer(sid, safeText);
+      const buf = captureBuffers.get(sid);
+      if (buf && buf.length >= loadCaptureEvery()) {
+        void flushBuffer(sid, "threshold");
+      }
     }
 
     if (msgCount % 5 === 0 && stats.adds < Math.floor(msgCount / loadCaptureEvery())) {
@@ -1192,7 +1220,7 @@ Identity context (resolved at plugin startup):
       // Flush all session capture buffers before compaction: any session's context may be lossy-summarized
       for (const sid of [...captureBuffers.keys()]) {
         const buf = captureBuffers.get(sid);
-        if (buf && buf.length > 0) flushBuffer(sid, "pre-compaction");
+        if (buf && buf.length > 0) await flushBuffer(sid, "pre-compaction");
       }
       const summaryContent = `Session compacting. Project: ${appId}. Branch: ${branch}. Session: ${compactSessionId}. Stats: ${stats.adds} memories stored, ${stats.searches} searches, ${stats.messages} messages.`;
       Promise.resolve().then(async () => {

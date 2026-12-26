@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode plugin: Chinese explicit-memory cues plus a standing preference-capture policy.
+- `GET /v1/entities/`: mem0-compatible `AllUsers` envelope with optional pagination.
+
+### Fixed
+
+- OpenCode non-interactive retrieval: short Chinese questions now search memories even when the project count is zero.
+- Auto-capture buffers flush on `session.idle`, and flush failures are logged.
+
 ## [0.0.2] - 2026-12-20
 
 ### Added
