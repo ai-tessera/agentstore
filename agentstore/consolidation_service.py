@@ -2247,6 +2247,11 @@ class ConsolidationService:
 
     async def _batch_locked(self, force: bool) -> dict:
         """consolidate_batch inner-lock body (progress already prepared by caller)"""
+        # S3 soft quota check before any state read: automatic rounds pause; manual
+        # (force=True) bypasses it. Keeps a paused loop from spending S3 on state loads.
+        if not force and self._usage and self._usage.s3_exceeded():
+            logger.warning("consolidation round skipped: daily S3 budget exceeded")
+            return {"ran": False, "reason": "s3_budget_exceeded", "s3_budget_exceeded": True}
         state = await self._load_state()
         if not force:
             idle_for = time.time() - await self._last_activity_ts()
@@ -2260,10 +2265,6 @@ class ConsolidationService:
         if self._usage and self._usage.exceeded():
             logger.warning("consolidation round skipped: daily token budget exceeded")
             return {"ran": False, "reason": "budget_exceeded", "budget_exceeded": True}
-        # S3 soft quota: automatic rounds pause; manual (force=True) bypasses it.
-        if not force and self._usage and self._usage.s3_exceeded():
-            logger.warning("consolidation round skipped: daily S3 budget exceeded")
-            return {"ran": False, "reason": "s3_budget_exceeded", "s3_budget_exceeded": True}
         pending = await self._pending_sessions(state)
         results = []
         locked_skip = 0
@@ -2782,24 +2783,29 @@ class ConsolidationService:
         streak = 0
         while not self._stop.is_set():
             try:
-                # Idle pre-check: threshold not met, skip progress to avoid flickering active in status query
-                activity_ts = await self._last_activity_ts()
-                if prev_activity is not None and activity_ts != prev_activity:
-                    streak = 0  # New sync activity: reset backoff at loop level
-                prev_activity = activity_ts
-                idle_for = time.time() - activity_ts
-                if idle_for >= self._idle_seconds and self._progress is None and not self._run_lock.locked():
-                    self._progress = self._new_progress("auto")
-                    try:
-                        result = await self.consolidate_batch(force=False, trigger="auto")
-                        if result.get("ran"):
-                            logger.info(f"Consolidation round completed: {result}")
-                        # ran=True <=> the round produced work (see consolidate_batch out
-                        # assembly); productive rounds reset, empty rounds stretch the
-                        # sleep interval
-                        streak = 0 if result.get("ran") else streak + 1
-                    finally:
-                        self._progress = None
+                if self._usage and self._usage.s3_exceeded():
+                    # Paused by S3 soft quota: avoid cursor/state S3 reads entirely; wake
+                    # at the base interval so the next UTC day resumes promptly.
+                    streak = 0
+                else:
+                    # Idle pre-check: threshold not met, skip progress to avoid flickering active in status query
+                    activity_ts = await self._last_activity_ts()
+                    if prev_activity is not None and activity_ts != prev_activity:
+                        streak = 0  # New sync activity: reset backoff at loop level
+                    prev_activity = activity_ts
+                    idle_for = time.time() - activity_ts
+                    if idle_for >= self._idle_seconds and self._progress is None and not self._run_lock.locked():
+                        self._progress = self._new_progress("auto")
+                        try:
+                            result = await self.consolidate_batch(force=False, trigger="auto")
+                            if result.get("ran"):
+                                logger.info(f"Consolidation round completed: {result}")
+                            # ran=True <=> the round produced work (see consolidate_batch out
+                            # assembly); productive rounds reset, empty rounds stretch the
+                            # sleep interval
+                            streak = 0 if result.get("ran") or result.get("s3_budget_exceeded") else streak + 1
+                        finally:
+                            self._progress = None
             except Exception as e:
                 logger.warning(f"Consolidation round exception (continues next round): {e}")
             try:

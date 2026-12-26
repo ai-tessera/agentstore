@@ -76,8 +76,10 @@ class S3FileStorage(Storage):
         override = current_s3_scope.get()
         if override:
             return override
-        if file_path.startswith(("consolidation/", "sync/")):
+        if file_path.startswith("consolidation/"):
             return "consolidation"
+        if file_path.startswith("sync/"):
+            return "sync"
         if file_path.startswith("usage/"):
             return "usage"
         if file_path.startswith("artifacts/"):
@@ -106,7 +108,7 @@ class S3FileStorage(Storage):
                 return True
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
-                    self._record(file_path, "put", len(body))
+                    self._record(file_path, "put", 0)
                     return False
                 raise
 
@@ -165,7 +167,7 @@ class S3FileStorage(Storage):
                 return True, (resp.get("ETag") or "").strip('"')
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
-                    self._record(file_path, "put", len(body))
+                    self._record(file_path, "put", 0)
                     return False, ""
                 raise
 
@@ -183,9 +185,15 @@ class S3FileStorage(Storage):
                     self._record(file_path, "put", len(body))
                 else:
                     if hasattr(data, "read"):
-                        data.seek(0)
+                        try:
+                            data.seek(0, os.SEEK_END)
+                            nbytes = data.tell()
+                        except (AttributeError, OSError, TypeError, ValueError):
+                            nbytes = 0
+                        finally:
+                            data.seek(0)
                         self.s3.upload_fileobj(data, self._bucket, key)
-                        self._record(file_path, "put", 0)
+                        self._record(file_path, "put", nbytes)
                     else:
                         self.s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentLength=len(data))
                         self._record(file_path, "put", len(data))
@@ -253,7 +261,7 @@ class S3FileStorage(Storage):
             try:
                 resp = self.s3.head_object(Bucket=self._bucket, Key=key)
                 content_length = resp["ContentLength"]
-                self._record(file_path, "head", content_length)
+                self._record(file_path, "head", 0)
                 return content_length
             except self.s3.exceptions.ClientError:
                 return 0

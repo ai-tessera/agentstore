@@ -1076,7 +1076,10 @@ async def consolidate_gc(request: Request):
     if not _consolidation_service:
         raise HTTPException(status_code=503, detail="Episode consolidation service not started")
     body = await request.json() if request.headers.get("content-length") else {}
-    return JSONResponse(await _consolidation_service.gc(dry_run=body.get("dry_run", True)))
+    result = await _consolidation_service.gc(dry_run=body.get("dry_run", True))
+    if _usage_service and _usage_service.s3_exceeded():
+        result["s3_budget_exceeded"] = True
+    return JSONResponse(result)
 
 
 @app.get("/tasks/active")

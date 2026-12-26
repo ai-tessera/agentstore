@@ -1153,6 +1153,64 @@ class TestIdleBackoff:
         assert sleep_streaks[:4] == [1, 2, 3, 4]  # exponential streak growth
 
     @pytest.mark.asyncio
+    async def test_s3_pause_does_not_grow_backoff_streak(self, env, monkeypatch):
+        svc, service, storage = env
+        svc._idle_seconds = 0
+        sleep_streaks = []
+
+        def fake_sleep(interval, streak, cap):
+            sleep_streaks.append(streak)
+            return 0
+
+        monkeypatch.setattr(type(svc), "_effective_sleep", staticmethod(fake_sleep))
+
+        async def fake_activity():
+            return 1000.0
+
+        monkeypatch.setattr(svc, "_last_activity_ts", fake_activity)
+        rounds = []
+
+        async def fake_batch(force=False, trigger="auto"):
+            rounds.append(1)
+            if len(rounds) >= 4:
+                svc._stop.set()
+            return {"ran": False, "reason": "s3_budget_exceeded", "s3_budget_exceeded": True}
+
+        monkeypatch.setattr(svc, "consolidate_batch", fake_batch)
+        await svc._run_loop()
+        assert sleep_streaks == [0, 0, 0, 0]
+
+    @pytest.mark.asyncio
+    async def test_s3_pause_skips_activity_reads_and_batch(self, env, monkeypatch):
+        svc, service, storage = env
+        svc._idle_seconds = 0
+
+        class Usage:
+            def s3_exceeded(self):
+                return True
+
+        svc._usage = Usage()
+        sleep_streaks = []
+
+        def fake_sleep(interval, streak, cap):
+            sleep_streaks.append(streak)
+            svc._stop.set()
+            return 0
+
+        monkeypatch.setattr(type(svc), "_effective_sleep", staticmethod(fake_sleep))
+
+        async def bad_activity():
+            raise AssertionError("must not read sync cursors while S3-paused")
+
+        async def bad_batch(force=False, trigger="auto"):
+            raise AssertionError("must not enter consolidation round while S3-paused")
+
+        monkeypatch.setattr(svc, "_last_activity_ts", bad_activity)
+        monkeypatch.setattr(svc, "consolidate_batch", bad_batch)
+        await svc._run_loop()
+        assert sleep_streaks == [0]
+
+    @pytest.mark.asyncio
     async def test_streak_resets_on_activity_change(self, env, monkeypatch):
         svc, service, storage = env
         svc._idle_seconds = 0

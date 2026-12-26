@@ -370,6 +370,53 @@ class TestConsolidationBudget:
         assert st["s3_budget"]["exceeded"] is True
 
     @pytest.mark.asyncio
+    async def test_auto_s3_skip_does_not_read_state(self, env, monkeypatch):
+        svc, service, storage = env
+        from agentstore.usage import S3Metrics
+
+        s3 = S3Metrics("d")
+        s3.record("put", 1, "consolidation")
+        usage = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="d",
+            s3_metrics=s3,
+            daily_s3_ops_limit=1,
+            daily_s3_bytes_limit=0,
+        )
+        service._usage = usage
+        svc._usage = usage
+        monkeypatch.setattr(svc, "_load_state", lambda: (_ for _ in ()).throw(AssertionError("must not load")))
+        out = await svc.consolidate_batch(force=False)
+        assert out["reason"] == "s3_budget_exceeded"
+
+    @pytest.mark.asyncio
+    async def test_manual_force_runs_when_s3_budget_exceeded(self, env, monkeypatch):
+        svc, service, storage = env
+        from agentstore.usage import S3Metrics
+
+        s3 = S3Metrics("d")
+        s3.record("put", 1, "consolidation")
+        usage = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="d",
+            s3_metrics=s3,
+            daily_s3_ops_limit=1,
+            daily_s3_bytes_limit=0,
+        )
+        service._usage = usage
+        svc._usage = usage
+        await _seed(storage, "ses_x")
+        monkeypatch.setattr(svc, "_call_llm", lambda prompt: GOOD_LLM)
+        out = await svc.consolidate_batch(force=True)
+        assert out["ran"] is True
+        assert out.get("s3_budget_exceeded") is not True
+        st = await svc.status()
+        assert st["pending"] == 0
+        assert st["by_status"].get("done", 0) == 1
+
+    @pytest.mark.asyncio
     async def test_mid_round_s3_abort_keeps_processed_and_pending(self, env, monkeypatch):
         svc, service, storage = env
         from agentstore.usage import S3Metrics
@@ -661,6 +708,26 @@ class TestS3UsageIntegration:
         b = u.s3_budget()
         assert b["today"] == {"ops": 6, "bytes": 510}
 
+    def test_s3_budget_utc_day_rollover(self, monkeypatch):
+        import agentstore.usage as usage_mod
+        from agentstore.usage import S3Metrics, UsageService, _today
+
+        today = _today()
+        s3 = S3Metrics("dev-x")
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="dev-x",
+            s3_metrics=s3,
+            daily_s3_ops_limit=10,
+            daily_s3_bytes_limit=0,
+        )
+        u._s3_remote = {today: {"dev-x": {"by_op": {"put": {"count": 10, "bytes": 0}}}}}
+        assert u.s3_exceeded() is True
+        monkeypatch.setattr(usage_mod, "_today", lambda: "2099-01-01")
+        assert u.s3_budget()["today"] == {"ops": 0, "bytes": 0}
+        assert u.s3_exceeded() is False
+
     def test_s3_budget_bytes_limit_and_unlimited(self):
         from agentstore.usage import S3Metrics, UsageService
 
@@ -746,6 +813,24 @@ class TestS3UsageIntegration:
         dev = remote["s3"][s3_day]["dev-x"]
         assert dev["by_op"]["put"]["count"] == 1
         assert dev["by_op"]["get"]["count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_token_only_flush_preserves_remote_s3(self):
+        from agentstore.usage import S3Metrics, UsageService, _today
+
+        storage = FakeStorage()
+        remote_s3 = {_today(): {"dev-y": {"by_op": {"get": {"count": 5, "bytes": 500}}}}}
+        storage.objects["usage/state.json"] = json.dumps({"days": {}, "s3": remote_s3})
+        storage.etags["usage/state.json"] = 1
+        s3 = S3Metrics("dev-x")
+        u = UsageService(storage=storage, daily_limit=0, device_id="dev-x", s3_metrics=s3)
+        await u.load()
+        u.record("episodes", 10, 5)
+        await u.flush()
+        remote = json.loads(storage.objects["usage/state.json"])
+        assert remote["s3"] == remote_s3
+        assert u._s3_remote == remote_s3
+        assert u.s3_budget()["today"] == {"ops": 5, "bytes": 500}
 
     @pytest.mark.asyncio
     async def test_backward_compat_old_state_no_s3_key(self):

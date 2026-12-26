@@ -259,6 +259,8 @@ def gc(
         if d.get("dry_run")
         else ("[green]Committed[/green]" if d.get("written") else f"[red]Not committed: {d.get('error')}[/red]")
     )
+    if d.get("s3_budget_exceeded"):
+        err.print("[yellow]S3 budget exceeded: automatic rounds are paused; this manual gc was allowed[/yellow]")
     console.print(f"Mode: {mode}")
     console.print(f"Rule zombies: {len(rules_pruned)} (remaining {d.get('rules_remaining')})")
     for fp, reason in list(rules_pruned.items())[:20]:

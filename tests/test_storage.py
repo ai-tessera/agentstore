@@ -94,6 +94,81 @@ class TestS3FileStorageConfig:
         assert cfg.read_timeout == 15
 
 
+class TestS3PayloadAccounting:
+    @staticmethod
+    def _storage(metrics, s3):
+        from agentstore.storage.S3FileStorage import S3FileStorage
+
+        st = S3FileStorage.__new__(S3FileStorage)
+        st._bucket = "bucket"
+        st._prefix = ""
+        st._metrics = metrics
+        st.s3 = s3
+        return st
+
+    @pytest.mark.asyncio
+    async def test_upload_fileobj_counts_payload_bytes(self):
+        import io
+
+        class Metrics:
+            def __init__(self):
+                self.calls = []
+
+            def record(self, op, bytes_count=0, scope="memory"):
+                self.calls.append((op, bytes_count, scope))
+
+        class S3:
+            def upload_fileobj(self, fileobj, bucket, key):
+                assert fileobj.read() == b"12345"
+
+            def put_object(self, **kwargs):
+                return {}
+
+        metrics = Metrics()
+        st = self._storage(metrics, S3())
+        await st.store("artifacts/a.bin", io.BytesIO(b"12345"), overwrite=True)
+        assert metrics.calls == [("put", 5, "artifacts")]
+
+    @pytest.mark.asyncio
+    async def test_head_operations_record_zero_payload_bytes(self):
+        class Metrics:
+            def __init__(self):
+                self.calls = []
+
+            def record(self, op, bytes_count=0, scope="memory"):
+                self.calls.append((op, bytes_count, scope))
+
+        class S3:
+            def head_object(self, **kwargs):
+                return {"ContentLength": 999}
+
+        metrics = Metrics()
+        st = self._storage(metrics, S3())
+        assert await st.get_size("recall/a") == 999
+        assert metrics.calls == [("head", 0, "memory")]
+
+    @pytest.mark.asyncio
+    async def test_precondition_failure_records_op_without_payload_bytes(self):
+        from botocore.exceptions import ClientError
+
+        class Metrics:
+            def __init__(self):
+                self.calls = []
+
+            def record(self, op, bytes_count=0, scope="memory"):
+                self.calls.append((op, bytes_count, scope))
+
+        class S3:
+            def put_object(self, **kwargs):
+                raise ClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")
+
+        metrics = Metrics()
+        st = self._storage(metrics, S3())
+        ok, _ = await st.put_if_match("recall/a", "body", "etag")
+        assert ok is False
+        assert metrics.calls == [("put", 0, "memory")]
+
+
 class TestS3Scope:
     @pytest.mark.asyncio
     async def test_sync_scope_survives_executor_offload(self):
@@ -129,7 +204,7 @@ class TestS3Scope:
 
         st = S3FileStorage.__new__(S3FileStorage)
         assert st._s3_scope("sessions/u/s/export.json") == "memory"
-        assert st._s3_scope("sync/cursor-0.json") == "consolidation"
+        assert st._s3_scope("sync/cursor-0.json") == "sync"
         token = current_s3_scope.set("sync")
         try:
             assert st._s3_scope("sessions/u/s/export.json") == "sync"

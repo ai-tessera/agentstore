@@ -671,7 +671,7 @@ budget:
 This is a bill guard for automatic background work, not a hard wall on interactive memory:
 
 - **Paused at the limit:** automatic session backup and automatic consolidation rounds. Work stops at the next target/directory/session (or round phase) boundary; in-flight work finishes, and the next UTC day resumes automatically.
-- **Always allowed:** `mem add`, plugin capture, search/get, artifact upload/download, and manual commands (`agentstore backup`, `agentstore consolidate trigger/retry`). Manual commands print an over-limit warning.
+- **Always allowed:** `mem add`, plugin capture, search/get, artifact upload/download, and manual commands (`agentstore backup`, `agentstore consolidate trigger/retry/gc`). Manual commands print an over-limit warning.
 - Counters are all-device totals from the same `usage/state.json` S3 metrics; `agentstore usage` shows the quota and `agentstore usage --s3` shows per-scope detail (`sync` is now separate from `memory`).
 - Also soft/approximate: counters flush every 60s and bytes are AgentStore payload bytes, not the provider invoice (request overhead is excluded).
 

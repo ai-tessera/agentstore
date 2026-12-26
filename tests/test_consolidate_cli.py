@@ -93,6 +93,13 @@ def mock_client(monkeypatch):
                         if (json or {}).get("immediate"):
                             return {"reset": 1, "sids": ["ses_bad"], "triggered": True}
                         return {"reset": 2, "sids": ["ses_a", "ses_b"]}
+                    if path == "/consolidate/gc":
+                        return {
+                            "dry_run": True,
+                            "rules_pruned": {},
+                            "tasks_pruned": {},
+                            "s3_budget_exceeded": True,
+                        }
                     return {}
 
             return R()
@@ -201,6 +208,14 @@ class TestConsolidateTrigger:
         assert result.exit_code == 0
         assert "Consolidation in progress" in result.output
         assert "no need to" in result.output
+
+
+class TestConsolidateGC:
+    def test_gc_warns_when_s3_budget_exceeded(self, mock_client):
+        result = runner.invoke(app, ["consolidate", "gc"])
+        assert result.exit_code == 0
+        assert "S3 budget exceeded" in result.output
+        assert "manual gc was allowed" in result.output
 
 
 class TestConsolidateRetry:

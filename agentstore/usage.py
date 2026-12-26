@@ -425,7 +425,7 @@ class UsageService:
             async with self._storage.open(USAGE_KEY) as f:
                 data = json.loads(f.read().decode("utf-8"))
             self._days = data.get("days", {})
-            self._s3_remote = data.get("s3", {})
+            self._s3_remote = data.get("s3") or {}
             if self._s3:
                 self._s3._lancedb_last = {}
         except (FileNotFoundError, json.JSONDecodeError):
@@ -504,23 +504,23 @@ class UsageService:
                     sc["prompt"] += c["prompt"]
                     sc["completion"] += c["completion"]
             days = {d: v for d, v in days.items() if d >= cutoff}
+            remote_s3 = remote.get("s3") or {}
+            merged_s3 = S3Metrics.merge(s3_pending, remote_s3, self._device_id) if s3_pending else remote_s3
+            merged_s3 = {d: v for d, v in merged_s3.items() if d >= cutoff}
             body_data = {"days": days}
-            if s3_pending:
-                remote_s3 = remote.get("s3", {})
-                merged_s3 = S3Metrics.merge(s3_pending, remote_s3, self._device_id)
-                merged_s3 = {d: v for d, v in merged_s3.items() if d >= cutoff}
+            if merged_s3:
                 body_data["s3"] = merged_s3
             body = json.dumps(body_data, ensure_ascii=False, indent=2)
             if etag is None:
                 if await self._storage.put_if_absent(USAGE_KEY, body):
                     self._days = days
-                    self._s3_remote = body_data.get("s3", {})
+                    self._s3_remote = body_data.get("s3") or {}
                     return
                 continue
             ok, _ = await self._storage.put_if_match(USAGE_KEY, body, etag)
             if ok:
                 self._days = days
-                self._s3_remote = body_data.get("s3", {})
+                self._s3_remote = body_data.get("s3") or {}
                 return
         raise RuntimeError("usage state merge write: 3 consecutive CAS collisions")
 

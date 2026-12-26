@@ -519,7 +519,7 @@ budget:
 这是自动后台任务的账单保护，而不是交互式记忆的硬墙：
 
 - **达到上限后暂停**：自动会话备份、自动整合。任务会在下一个 target/目录/会话（或轮次阶段）边界停止；正在处理的工作会完成，UTC 次日自动恢复。
-- **始终允许**：`mem add`、插件采集、搜索/读取、artifact 上传下载，以及手动命令（`agentstore backup`、`agentstore consolidate trigger/retry`）。手动命令会打印超限提示。
+- **始终允许**：`mem add`、插件采集、搜索/读取、artifact 上传下载，以及手动命令（`agentstore backup`、`agentstore consolidate trigger/retry/gc`）。手动命令会打印超限提示。
 - 计数器来自同一份 `usage/state.json` 的 S3 指标，按所有设备汇总；`agentstore usage` 显示配额，`agentstore usage --s3` 查看分 scope 明细（`sync` 已从 `memory` 中单独归因）。
 - 同样是软限制/近似值：计数器每 60 秒冲刷一次，字节数是 AgentStore 的 payload 字节，不是云厂商账单（不含请求开销）。
 
