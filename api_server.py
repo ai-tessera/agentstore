@@ -136,6 +136,8 @@ async def start_usage():
         s3_metrics=s3,
         daily_s3_ops_limit=service._config.daily_s3_ops_limit,
         daily_s3_bytes_limit=service._config.daily_s3_bytes_limit,
+        llm_calls_per_minute_limit=service._config.llm_calls_per_minute_limit,
+        llm_calls_per_session_per_minute_limit=service._config.llm_calls_per_session_per_minute_limit,
     )
     await _usage_service.start()
     service.attach_usage(_usage_service)

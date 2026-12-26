@@ -225,6 +225,16 @@ class AgentStoreConfig:
         return max(0, int(self.budget.get("daily_s3_ops_limit", 30000) or 0))
 
     @property
+    def llm_calls_per_minute_limit(self) -> int:
+        """Max AgentStore-originated LLM calls per sliding minute (all sessions). 0 = unlimited."""
+        return max(0, int(self.budget.get("llm_calls_per_minute_limit", 60) or 0))
+
+    @property
+    def llm_calls_per_session_per_minute_limit(self) -> int:
+        """Max AgentStore-originated LLM calls per sliding minute per memory session. 0 = unlimited."""
+        return max(0, int(self.budget.get("llm_calls_per_session_per_minute_limit", 10) or 0))
+
+    @property
     def daily_s3_bytes_limit(self) -> int:
         """Daily S3 payload-byte cap across all devices (UTC day, soft quota).
 

@@ -112,6 +112,7 @@ Cross-cutting facts that do not belong to any single module:
   plus `prompt_version` (cheap — no export.json download); re-distill deletes old
   episodes first (audit event `replaced`; the non-atomic window is an accepted
   design trade-off), then re-reads the full transcript and writes fresh ones.
+- **Stat+ETag read cache** (`agentstore/storage/read_cache.py`): small JSON/text objects (sync cursors, consolidation state, usage state) are cached per process and revalidated with `HEAD` (ETag + size); `GET` runs only on first read or object change. Local writes update/invalidate the entry, so unchanged idle polls avoid body transfers while still paying one lightweight HEAD request. Large objects (session exports, artifacts, hashes sidecars) bypass the text cache.
 - **Recall**: one unified vector collection for all `type`s; the semantic
   injection channel is type-agnostic (rules surface with `[Rule]`/`[Pitfall Rule]`/`[Troubleshooting Rule]`
   prefixes baked into the stored text by `compose_rule_text`), while task cards bypass search entirely via
@@ -200,13 +201,13 @@ User-facing endpoint reference with curl examples and pitfalls: [`docs/en/user/a
 
 ### 3.11 CLI (`agentstore_cli/`)
 
-- **Groups**: `mem`, `embedder`, `art`, `knowledge`, `import` (opencode/zl/codex/docs), `consolidate`, `migrate`, `session`, `service`, `kmem`, `plugin`, plus plain commands `backup`/`restore`/`usage`/`doctor`/`setup`/`uninstall`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`.
+- **Groups**: `mem`, `embedder`, `art`, `knowledge`, `import` (opencode/zl/codex/docs), `consolidate`, `migrate`, `storage`, `session`, `service`, `kmem`, `plugin`, plus plain commands `backup`/`restore`/`usage`/`doctor`/`setup`/`uninstall`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`.
 - **daemon.py**: daemon lifecycle (pid/port/log files), credential merging, three-tier `stop` (pid → refuse-to-kill-systemd → port reverse-lookup fallback), `status` port fallback, MCP URL drift self-heal on start.
 - **client.py**: thin REST client; URL resolution chain (`--url` > `$AGENTSTORE_URL` > port file > 8080); default 30s request timeout; inference-heavy commands opt into 600s.
 
 ### 3.12 OpenCode Plugin (`plugins/opencode/opencode-mem0.ts`, TypeScript)
 
-- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 10, `~/.mem0/settings.json`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves artifact copies otherwise; `tool.execute.before` blocks writes to MEMORY.md.
+- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 10, `~/.mem0/settings.json`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves artifact copies otherwise; `tool.execute.before` blocks writes to MEMORY.md. Compaction-side summary writes and recall searches are throttled per session (`compaction_min_interval_seconds`, default 1800; identical summaries deduped); automatic prompt/resume/error recall is throttled per session (`auto_recall_min_interval_seconds`, default 60). Explicit memory tool calls bypass these automatic-operation gates.
 - **Injection**: first-message system context (memory count, top memories, three rule prefixes, interrupted tasks, scope guidance); transform hook is idempotent.
 - **Robustness**: silent degradation when the service is unreachable; port resolution `$AGENTSTORE_URL` > port file > 8080.
 - No `MEM0_API_KEY` required (self-hosted semantics; falls back to an `agentstore-local` placeholder).

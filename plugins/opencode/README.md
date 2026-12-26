@@ -94,6 +94,8 @@ Automatic capture saves every tenth qualifying user prompt by default (`capture_
 
 Automatic capture uses the user and repository IDs, with the session ID in metadata. Explicit `session`-scope writes and searches use the top-level `run_id` filter. A session-scoped search therefore does not automatically include project memories that only carry `metadata.session_id`.
 
+Automatic compaction and recall are throttled per session to prevent loops from multiplying LLM/S3 cost: `compaction_min_interval_seconds` (default 1800, `0` disables) limits pre-compaction `session_state` summary writes and compaction-time recall searches, and identical summaries are deduplicated; `auto_recall_min_interval_seconds` (default 60, `0` disables) limits automatic prompt, resume, and bash-error recall searches. Explicit `add_memory` / `search_memories` tools are never throttled by these gates. Both settings are read fresh from `~/.mem0/settings.json`.
+
 These `project`/`session`/`global` scopes are specific to this integration, not the Python plugins' `repo`/`dir`/`mine` scopes. An explicit `scope="global"` works per call when the user asks for cross-project memory; use `/agentstore-scope global` to make it the default.
 
 ## Verify

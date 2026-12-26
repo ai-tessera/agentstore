@@ -14,7 +14,15 @@ import pytest
 from agentstore.consolidation_service import ConsolidationService
 from agentstore.llm_client import AgentStoreConfig
 from agentstore.storage.factory import get_file_storage
-from agentstore.usage import BudgetExceeded, S3BudgetExceeded, UsageService, current_scope, instrument_mem0_llm
+from agentstore.usage import (
+    BudgetExceeded,
+    LLMRateLimitExceeded,
+    S3BudgetExceeded,
+    UsageService,
+    current_scope,
+    current_session_id,
+    instrument_mem0_llm,
+)
 
 CONFIG = os.path.join(os.path.dirname(__file__), "test_config.yaml")
 
@@ -84,6 +92,60 @@ class TestUsageCore:
         u.record("episodes", 10**9, 10**9)
         assert not u.exceeded()
         u.guard()
+
+
+class TestLLMRateLimit:
+    def test_global_calls_per_minute_window(self):
+        clock = [100.0]
+        u = UsageService(storage=None, daily_limit=0, device_id="d", llm_calls_per_minute_limit=2)
+        u._clock = lambda: clock[0]
+        u.guard()
+        u.guard()
+        with pytest.raises(LLMRateLimitExceeded):
+            u.guard()
+        assert u.rate_limit_status()["llm_calls_per_minute"] == {"limit": 2, "used": 2}
+        clock[0] += 60.0
+        u.guard()
+        assert u.rate_limit_status()["llm_calls_per_minute"]["used"] == 1
+
+    def test_per_session_calls_per_minute_window(self):
+        u = UsageService(
+            storage=None,
+            daily_limit=0,
+            device_id="d",
+            llm_calls_per_minute_limit=0,
+            llm_calls_per_session_per_minute_limit=2,
+        )
+        token_a = current_session_id.set("ses-a")
+        try:
+            u.guard()
+            u.guard()
+            with pytest.raises(LLMRateLimitExceeded):
+                u.guard()
+            token_b = current_session_id.set("ses-b")
+            try:
+                u.guard()
+                u.guard()
+                with pytest.raises(LLMRateLimitExceeded):
+                    u.guard()
+            finally:
+                current_session_id.reset(token_b)
+        finally:
+            current_session_id.reset(token_a)
+        # No session context: per-session limiter does not apply (global is disabled here)
+        u.guard()
+        u.guard()
+        u.guard()
+
+    def test_rate_limit_pre_call_blocks_provider(self):
+        calls = []
+        u = UsageService(storage=None, daily_limit=0, device_id="d", llm_calls_per_minute_limit=1)
+        llm = _FakeMem0Llm(calls)
+        instrument_mem0_llm(llm, u)
+        llm.client.chat.completions.create()
+        with pytest.raises(LLMRateLimitExceeded):
+            llm.client.chat.completions.create()
+        assert len(calls) == 1
 
 
 class TestUsagePersistence:
@@ -532,6 +594,35 @@ class TestAddMessagesBudgetFallback:
         async with svc._storage.open(out["session_path"]) as f:
             saved = json.loads(f.read().decode("utf-8"))
         assert saved["messages"][0]["content"] == "important fact"
+
+    @pytest.mark.asyncio
+    async def test_add_messages_sets_current_session_id(self, tmp_path, monkeypatch):
+        from agentstore.memory_service import MemoryService
+
+        config = AgentStoreConfig(CONFIG)
+        svc = MemoryService.__new__(MemoryService)
+        svc._config = config
+        svc._canonical_user_id = "default"
+        svc._storage = get_file_storage(backend="local", storage_path=str(tmp_path))
+        svc._usage = UsageService(storage=None, daily_limit=0, device_id="d")
+        seen = []
+
+        class CaptureMemory:
+            def add(self, **kwargs):
+                seen.append(current_session_id.get())
+                raise BudgetExceeded("stop before provider")
+
+        svc._memory = CaptureMemory()
+        before = current_session_id.get()
+        out = await svc.add_messages(
+            messages=[{"role": "user", "content": "session context fact"}],
+            user_id="default",
+            session_id="ses_ctx",
+            infer=True,
+        )
+        assert out["budget_exceeded"] is True
+        assert seen == ["ses_ctx"]
+        assert current_session_id.get() == before
 
 
 class TestS3Metrics:

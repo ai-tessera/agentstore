@@ -23,6 +23,7 @@ from agentstore_cli.commands import (
     service,
     session,
     setup,
+    storage,
     uninstall,
     usage,
 )
@@ -65,6 +66,7 @@ app.add_typer(art.app, name="art", help="Artifact operations (save/get/list)")
 app.add_typer(knowledge.app, name="knowledge", help="Knowledge docs (list/get, read side of import docs)")
 app.add_typer(consolidate.app, name="consolidate", help="Consolidation (status/trigger, p6)")
 app.add_typer(migrate.app, name="migrate", help="Vector backend migration (vectors/verify, p7)")
+app.add_typer(storage.app, name="storage", help="Storage maintenance (cleanup old vector versions/orphans)")
 app.add_typer(session.app, name="session", help="Session operations (list/show)")
 app.add_typer(service.app, name="service", help="systemd auto-start management (install/uninstall)")
 app.add_typer(kmem.app, name="kmem", help="zl native memory (kmem) disable/enable/status")

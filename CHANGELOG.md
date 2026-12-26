@@ -11,6 +11,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `agentstore embedder prefetch`: cached/offline-aware fastembed weight download; no-op for custom embedders.
 - `setup --port auto`: free-port selection with dynamic MCP URL and service-port synchronization.
 - `setup` waits for `/health` before reporting readiness; doctor checks fastembed cache completeness.
+- LLM call rate limits (`budget.llm_calls_per_minute_limit`, default 60; `budget.llm_calls_per_session_per_minute_limit`, default 10; sliding 60s): excessive calls degrade through the existing `BudgetExceeded` paths, and `/usage` reports `llm_rate_limit`.
+- OpenCode plugin automatic-operation throttles: `compaction_min_interval_seconds` (default 1800) caps per-session compaction summary writes and compaction recall searches, while `auto_recall_min_interval_seconds` (default 60) caps automatic prompt/resume/error recall; explicit memory tools are unaffected.
+- `agentstore storage cleanup`: dry-run preview of reclaimable LanceDB old-version/unverified S3 objects by default; `--force` executes native `Table.optimize(cleanup_older_than=0, delete_unverified=True)` after refusing while the local service is running.
+
+### Changed
+
+- S3 text-state reads (sync cursors, consolidation state, usage state) now validate a per-process HEAD-stat/ETag cache instead of fetching the full object every poll; GET runs only on first read or ETag/size change, while local writes invalidate/update the cache and HEAD remains an S3 request.
 
 ### Fixed
 
@@ -18,6 +25,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Explicit `scope="global"` memory operations no longer require changing the persisted default scope first.
 - Scoped `delete_all_memories` (project/session/agent) now honors filters instead of wiping the whole user; session deletes also match auto-captured `session_id` rows.
 - Auto-capture buffers flush on `session.idle`, and flush failures are logged.
+- OpenCode compaction loops no longer emit an identical `session_state` summary and recall search on every compaction for the same session.
 
 ## [0.0.2] - 2026-12-20
 

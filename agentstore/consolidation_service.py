@@ -62,6 +62,7 @@ from .rule import (
     parse_multi_generalization,
     topic_overlap,
 )
+from .storage.read_cache import read_cached_with_etag, read_text_cached
 from .usage import BudgetExceeded, S3BudgetExceeded, current_s3_scope, current_scope
 
 logger = logging.getLogger(__name__)
@@ -378,8 +379,7 @@ class ConsolidationService:
 
     async def _load_state(self) -> dict:
         try:
-            async with self._storage.open("consolidation/state.json") as f:
-                state = json.loads(f.read().decode("utf-8"))
+            state = json.loads(await read_text_cached(self._storage, "consolidation/state.json"))
         except (FileNotFoundError, json.JSONDecodeError):
             state = {"sessions": {}, "totals": {"runs": 0, "episodes": 0}}
         # 2c rules shards: rules persist in consolidation/rules-v2/shards/*.json (64 tiny
@@ -724,7 +724,7 @@ class ConsolidationService:
         }
         for _ in range(3):
             try:
-                content, etag = await self._storage.read_with_etag("consolidation/state.json")
+                content, etag = await read_cached_with_etag(self._storage, "consolidation/state.json")
                 remote = json.loads(content)
             except (FileNotFoundError, json.JSONDecodeError):
                 remote, etag = {"sessions": {}, "totals": {}}, None
@@ -885,8 +885,7 @@ class ConsolidationService:
         cursor: dict = {}
         for path in await self._list_cursor_paths():
             try:
-                async with self._storage.open(path) as f:
-                    cursor.update(json.loads(f.read().decode("utf-8")))
+                cursor.update(json.loads(await read_text_cached(self._storage, path)))
             except (FileNotFoundError, json.JSONDecodeError):
                 continue
         if not cursor:
@@ -918,8 +917,7 @@ class ConsolidationService:
         latest = 0
         for path in await self._list_cursor_paths():
             try:
-                async with self._storage.open(path) as f:
-                    cursor = json.loads(f.read().decode("utf-8"))
+                cursor = json.loads(await read_text_cached(self._storage, path))
             except (FileNotFoundError, json.JSONDecodeError):
                 continue
             latest = max(latest, max(((v.get("updated") or 0) for v in cursor.values()), default=0))

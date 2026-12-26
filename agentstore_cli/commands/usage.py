@@ -66,6 +66,18 @@ def run(
     else:
         console.print("  Budget: unlimited (set budget.daily_token_limit in config.yaml to cap)")
 
+    rate = d.get("llm_rate_limit") or {}
+    rate_global = rate.get("llm_calls_per_minute") or {}
+    rate_session = rate.get("llm_calls_per_session_per_minute") or {}
+    if rate_global.get("limit") or rate_session.get("limit"):
+        global_limit = rate_global.get("limit", 0)
+        session_limit = rate_session.get("limit", 0)
+        global_txt = (
+            f"{_fmt(rate_global.get('used', 0))}/{_fmt(global_limit)} calls/min" if global_limit else "unlimited"
+        )
+        session_txt = f"{_fmt(session_limit)}/session/min" if session_limit else "unlimited/session"
+        console.print(f"  LLM rate: {global_txt}, {session_txt} (sliding 60s)")
+
     s3_budget = d.get("s3_budget") or {}
     if s3_budget:
         limits = s3_budget.get("limits") or {}

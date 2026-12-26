@@ -22,7 +22,7 @@ from mem0 import Memory
 from .llm_client import AgentStoreConfig
 from .models import Artifact, MemoryItem, SearchResult
 from .storage.factory import get_file_storage
-from .usage import BudgetExceeded, current_scope
+from .usage import BudgetExceeded, current_scope, current_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -409,22 +409,26 @@ class MemoryService:
         # own delta, writing the peer's facts into this request's namespace (2026-11-24
         # lme-48q cross-contamination incident); checkpoint overshoot also silently
         # skipped undistilled messages. Different sessions still run fully concurrently.
-        async with self._get_add_lock(uid, session_id):
-            return await self._add_messages_inner(
-                messages=messages,
-                uid=uid,
-                origin=origin,
-                session_id=session_id,
-                infer=infer,
-                app_id=app_id,
-                agent_id=agent_id,
-                run_id=run_id,
-                timestamp=timestamp,
-                tags=tags,
-                request_metadata=request_metadata,
-                session_created_at=session_created_at,
-                session_updated_at=session_updated_at,
-            )
+        session_token = current_session_id.set(session_id)
+        try:
+            async with self._get_add_lock(uid, session_id):
+                return await self._add_messages_inner(
+                    messages=messages,
+                    uid=uid,
+                    origin=origin,
+                    session_id=session_id,
+                    infer=infer,
+                    app_id=app_id,
+                    agent_id=agent_id,
+                    run_id=run_id,
+                    timestamp=timestamp,
+                    tags=tags,
+                    request_metadata=request_metadata,
+                    session_created_at=session_created_at,
+                    session_updated_at=session_updated_at,
+                )
+        finally:
+            current_session_id.reset(session_token)
 
     async def _add_messages_inner(
         self,

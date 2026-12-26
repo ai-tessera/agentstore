@@ -130,6 +130,8 @@ budget:
   daily_token_limit: 0   # 0 = unlimited (default); e.g. 2000000 caps a day at 2M tokens -- when reached,
                          # consolidation rounds skip gracefully and add falls back to raw-session-only
                          # (zero data loss); inspect with `agentstore usage`
+  llm_calls_per_minute_limit: 60             # sliding 60s LLM call cap (all AgentStore paths); 0 = unlimited
+  llm_calls_per_session_per_minute_limit: 10 # sliding 60s LLM call cap per memory session; 0 = unlimited
   daily_s3_ops_limit: 30000          # S3 ops/day across all devices (UTC); 0 = unlimited
   daily_s3_bytes_limit: 3221225472   # S3 payload bytes/day across all devices (3 GiB); 0 = unlimited
                                      # soft bill guard: at the limit automatic session backup and

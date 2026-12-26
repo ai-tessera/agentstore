@@ -284,6 +284,152 @@ describe("session idle flush", () => {
   });
 });
 
+describe("compaction throttle and dedupe", () => {
+  const stateAdds = (calls: Captured[]) =>
+    calls.filter(
+      (c) =>
+        c.method === "POST" &&
+        c.url.includes("/v3/memories/add/") &&
+        c.body.includes("session_state") &&
+        c.body.includes("Session compacting."),
+    );
+  const compactionSearches = (calls: Captured[]) =>
+    calls.filter((c) => c.url.includes("/v3/memories/search/") && c.body.includes("session state decisions learnings"));
+
+  test("repeated compaction for the same session within the interval adds and searches once", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_throttle" }, { context: [] });
+    await flush();
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_throttle" }, { context: [] });
+    await flush();
+
+    expect(stateAdds(calls).length).toBe(1);
+    expect(compactionSearches(calls).length).toBe(1);
+  });
+
+  test("compaction throttle is per session", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_a" }, { context: [] });
+    await flush();
+    await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_b" }, { context: [] });
+    await flush();
+
+    expect(stateAdds(calls).length).toBe(2);
+    expect(compactionSearches(calls).length).toBe(2);
+  });
+
+  test("after the interval, identical stats are deduped but recall search runs again", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_dedupe" }, { context: [] });
+      await flush();
+      now += 1800 * 1000;
+      await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_dedupe" }, { context: [] });
+      await flush();
+    } finally {
+      Date.now = realNow;
+    }
+
+    expect(stateAdds(calls).length).toBe(1);
+    expect(compactionSearches(calls).length).toBe(2);
+  });
+
+  test("after the interval, changed stats produce a new summary", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_change" }, { context: [] });
+      await flush();
+      now += 1800 * 1000;
+      await hooks["chat.message"](
+        { sessionID: "ses_compact_change" },
+        { parts: [{ type: "text", text: ZH_LONG_MESSAGE }] },
+      );
+      await flush();
+      await hooks["experimental.session.compacting"]({ sessionID: "ses_compact_change" }, { context: [] });
+      await flush();
+    } finally {
+      Date.now = realNow;
+    }
+
+    expect(stateAdds(calls).length).toBe(2);
+    expect(compactionSearches(calls).length).toBe(2);
+  });
+});
+
+describe("automatic recall throttle", () => {
+  test("prompt auto-recall is throttled per session while explicit search still works", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    const q1 = "recall throttle first query alpha";
+    const q2 = "recall throttle second query beta";
+    const q3 = "explicit search query gamma";
+
+    await hooks["chat.message"]({ sessionID: "ses_recall_throttle" }, { parts: [{ type: "text", text: q1 }] });
+    await hooks["chat.message"]({ sessionID: "ses_recall_throttle" }, { parts: [{ type: "text", text: q2 }] });
+    await flush();
+    const searchesFor = (text: string) =>
+      calls.filter((c) => c.url.includes("/v3/memories/search/") && c.body.includes(text));
+    expect(searchesFor(q1).length).toBe(1);
+    expect(searchesFor(q2).length).toBe(0);
+
+    // Per-session gate: another session gets its own first automatic recall
+    await hooks["chat.message"]({ sessionID: "ses_recall_other" }, { parts: [{ type: "text", text: q2 }] });
+    await flush();
+    expect(searchesFor(q2).length).toBe(1);
+
+    // Explicit search_memories is never throttled by the automatic recall gate
+    await hooks.tool.search_memories.execute({ query: q3, user_id: "u1" });
+    await flush();
+    expect(searchesFor(q3).length).toBe(1);
+  });
+
+  test("prompt auto-recall resumes after the configured interval", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      const q1 = "recall window first message";
+      const q2 = "recall window second message";
+      await hooks["chat.message"]({ sessionID: "ses_recall_window" }, { parts: [{ type: "text", text: q1 }] });
+      await hooks["chat.message"]({ sessionID: "ses_recall_window" }, { parts: [{ type: "text", text: q2 }] });
+      await flush();
+      const searchesFor = (text: string) =>
+        calls.filter((c) => c.url.includes("/v3/memories/search/") && c.body.includes(text));
+      expect(searchesFor(q2).length).toBe(0);
+      now += 60 * 1000;
+      await hooks["chat.message"]({ sessionID: "ses_recall_window" }, { parts: [{ type: "text", text: q2 }] });
+      await flush();
+      expect(searchesFor(q2).length).toBe(1);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("bash error recall is throttled per session", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls);
+    const output = "Traceback (most recent call last)\nError: sample failure in module for throttle test";
+    const input = { tool: "bash", sessionID: "ses_error_throttle", args: { command: "run test" }, output };
+    await hooks["tool.execute.after"](input, {});
+    await hooks["tool.execute.after"](input, {});
+    await flush();
+    const errorSearches = calls.filter((c) => c.url.includes("/v3/memories/search/") && c.body.includes("error:"));
+    expect(errorSearches.length).toBe(1);
+  });
+});
+
 describe("checkpoint task injection scene (F7/#21)", () => {
   test("non-git directory: scene takes ctx.directory, not worktree=/ (same source as restored session records)", async () => {
     const calls: Captured[] = [];

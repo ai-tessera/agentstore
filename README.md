@@ -40,19 +40,20 @@ agentstore backup && agentstore restore --all          # session backup & restor
 
 ## Core Commands
 
-| Command                                           | Purpose                                                           |
-| ------------------------------------------------- | ----------------------------------------------------------------- |
-| `agentstore start\|stop\|restart\|status\|doctor` | Service management & health checks (`-v`/`--version` prints ver)  |
-| `agentstore mem add\|search\|list\|get\|delete`   | Memory operations                                                 |
-| `agentstore session list\|show\|replay\|delete`   | Session timeline (message/episode replay) & cascade delete        |
-| `agentstore import docs\|opencode\|zl\|codex`     | Knowledge / history import (`--all-projects` auto-discovery)      |
-| `agentstore knowledge list\|get`                  | Knowledge inventory (read side of `import docs`)                  |
-| `agentstore backup` · `restore <id>\|--all`       | Session backup & cross-device restore                             |
-| `agentstore art save\|get\|list\|delete`          | Artifact hosting                                                  |
-| `agentstore consolidate status\|trigger\|retry`   | Episode/rule/task distillation                                    |
-| `agentstore migrate vectors\|verify\|reembed`     | Vector-backend migration, verification & in-place re-embedding    |
-| `agentstore service install`                      | systemd/launchd auto-start (idempotent; credential-gated start)   |
-| `agentstore uninstall`                            | Uninstall (precise reversal of OpenCode config; credentials kept) |
+| Command                                                   | Purpose                                                           |
+| --------------------------------------------------------- | ----------------------------------------------------------------- |
+| `agentstore start\|stop\|restart\|status\|doctor`         | Service management & health checks (`-v`/`--version` prints ver)  |
+| `agentstore mem add\|search\|list\|get\|delete`           | Memory operations                                                 |
+| `agentstore session list\|show\|replay\|delete`           | Session timeline (message/episode replay) & cascade delete        |
+| `agentstore import docs\|opencode\|zl\|codex`             | Knowledge / history import (`--all-projects` auto-discovery)      |
+| `agentstore knowledge list\|get`                          | Knowledge inventory (read side of `import docs`)                  |
+| `agentstore backup` · `restore <id>\|--all`               | Session backup & cross-device restore                             |
+| `agentstore art save\|get\|list\|delete`                  | Artifact hosting                                                  |
+| `agentstore consolidate status\|trigger\|retry`           | Episode/rule/task distillation                                    |
+| `agentstore migrate vectors\|verify\|reembed`             | Vector-backend migration, verification & in-place re-embedding    |
+| `agentstore storage cleanup [--target vectors] [--force]` | Preview/cleanup LanceDB old versions & unverified S3 files        |
+| `agentstore service install`                              | systemd/launchd auto-start (idempotent; credential-gated start)   |
+| `agentstore uninstall`                                    | Uninstall (precise reversal of OpenCode config; credentials kept) |
 
 ## Support Matrix
 

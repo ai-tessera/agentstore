@@ -23,6 +23,7 @@ import httpx
 from agentstore import session_export
 from agentstore.llm_client import AgentStoreConfig
 from agentstore.rollout import read_rollout_meta
+from agentstore.storage.read_cache import read_text_cached
 from agentstore.usage import current_s3_scope
 
 logger = logging.getLogger(__name__)
@@ -363,15 +364,13 @@ class SyncService:
     async def _load_cursor(self, idx: int) -> dict:
         try:
             path = f"sync/cursor-{idx}.json" if idx else "sync/cursor.json"
-            async with self._storage.open(path) as f:
-                return json.loads(f.read().decode("utf-8"))
+            return json.loads(await read_text_cached(self._storage, path))
         except FileNotFoundError:
             # Compatibility: first-time multi-target reads old cursor.json for idx=0
             if idx == 0:
                 return {}
             try:
-                async with self._storage.open("sync/cursor.json") as f:
-                    return json.loads(f.read().decode("utf-8"))
+                return json.loads(await read_text_cached(self._storage, "sync/cursor.json"))
             except FileNotFoundError:
                 return {}
 

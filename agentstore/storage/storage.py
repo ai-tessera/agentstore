@@ -50,6 +50,22 @@ class Storage(Protocol):
         Raises FileNotFoundError if absent.
         """
 
+    async def head_stat(self, file_path: str) -> dict:
+        """
+        Object metadata only (HEAD-style stat: etag/size/last_modified), no body transfer.
+        Raises FileNotFoundError if absent.
+        """
+
+    async def read_cached_with_etag(self, file_path: str) -> tuple[str, str]:
+        """
+        Read text + etag using a HEAD-stat validated cache (GET only on first read/change).
+        """
+
+    async def read_text_cached(self, file_path: str) -> str:
+        """
+        Read text using a HEAD-stat validated cache.
+        """
+
     async def put_if_match(self, file_path: str, data: str, etag: str) -> tuple[bool, str]:
         """
         Optimistic CAS write: write only if current etag matches (AgentStore extension, p6 merge-write primitive).

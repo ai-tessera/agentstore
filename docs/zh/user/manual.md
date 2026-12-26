@@ -47,17 +47,18 @@ flowchart LR
 
 ### 2.3 记忆何时加入对话
 
-| 时机                                  | 注入的内容                                                   |
-| ------------------------------------- | ------------------------------------------------------------ |
-| 会话的第一条消息                      | 先验上下文块：记忆计数、热门记忆、规则、被中断任务的续接卡片 |
-| 每条消息                              | 最多 5 条相关记忆（`Relevant memories`）                     |
-| 任务卡片                              | 确定性注入 —— 只要匹配当前项目 + 分支场景就始终注入          |
-| 每第 5 条消息                         | 提醒 Agent 自行保存新的决策                                  |
-| 消息中出现 “remember / recall / 记住” | 显式的保存 / 搜索提示                                        |
+| 时机                                  | 注入的内容                                                                                            |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 会话的第一条消息                      | 先验上下文块：记忆计数、热门记忆、规则、被中断任务的续接卡片                                          |
+| 消息（按会话节流）                    | 最多 5 条相关记忆（`Relevant memories`），每个 `auto_recall_min_interval_seconds`（默认 60s）最多一次 |
+| 任务卡片                              | 确定性注入 —— 只要匹配当前项目 + 分支场景就始终注入                                                   |
+| 每第 5 条消息                         | 提醒 Agent 自行保存新的决策                                                                           |
+| 消息中出现 “remember / recall / 记住” | 显式的保存 / 搜索提示                                                                                 |
 
 ### 2.4 调优
 
 - **批大小**：`~/.mem0/settings.json` 中的 `{"capture_every": 5}`（默认 10，实时生效 —— 无需重启）。剩余的缓冲消息会在上下文压缩前冲刷；进程退出时未冲刷的余量（< N 条）会丢失，整合是兜底手段。
+- **自动操作节流**：`~/.mem0/settings.json` 中的 `{"compaction_min_interval_seconds": 1800, "auto_recall_min_interval_seconds": 60}`（默认值；0 表示禁用节流）。compaction 闸门限制压缩前 `session_state` 摘要写入（相同摘要还会去重）以及压缩时召回搜索；自动召回闸门限制普通消息、resume 和 bash 错误召回搜索。显式 `add_memory`/`search_memories` 不受节流影响。
 - **关闭空闲循环**：在 `config.yaml` 中设 `consolidation.auto: false`，然后在你想要跑一轮时手动执行 `agentstore consolidate trigger`。
 - **会话备份节奏**：会话活跃期间，同步会逐消息写入增量；只有在静默 `sync.export_quiet_seconds`（默认 120 秒）之后，才会重写完整的会话记录检查点，最迟在 `sync.export_max_staleness_seconds`（默认 1800 秒）之后。设为 `sync.export_quiet_seconds: 0` 可恢复旧版的每次变更全量导出行为。
 - **在 LLM 提炼前屏蔽凭证**（可选，默认关闭）：`consolidation.redaction.enabled: true` 会把整合 LLM prompt 中的凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）—— 存储仍保持原文。当整合 LLM 在你信任域之外时使用。
@@ -497,6 +498,8 @@ curl localhost:8080/usage     # same as JSON (GET /usage)
 # config.yaml — top-level section (do NOT put under llm:, which mem0 consumes wholesale)
 budget:
   daily_token_limit: 2000000 # tokens/day, UTC; 0 = unlimited (default)
+  llm_calls_per_minute_limit: 60 # 所有会话合计的滑动 60s LLM 调用上限；0 = 不限制
+  llm_calls_per_session_per_minute_limit: 10 # 每个记忆会话的滑动 60s LLM 调用上限；0 = 不限制
 ```
 
 当当日总量达到上限时，**新的 LLM 调用会被阻塞，直到 UTC 零点**，并按各路径优雅降级 —— 不会报错，也不会丢失数据：
@@ -507,6 +510,8 @@ budget:
 - **批量打标签**会被静默跳过（现有的降级行为）。
 
 预算是**软限制**：计数器每 60 秒冲刷一次，多设备的数据池异步合并，因此一阵突发可能会在闸门开启前略微超出。
+
+每分钟调用上限使用进程内滑动 60 秒窗口（全局与按 `session_id`），在每次 LLM 调用前检查。被放行的调用即使随后上游失败也会占用一个名额；超限调用走与每日上限相同的 `BudgetExceeded` 优雅降级路径（不丢数据），窗口滑动后恢复可用。`agentstore usage` 会在 `LLM rate:` 行显示当前全局窗口用量。
 
 ### 每日 S3 预算
 
@@ -544,7 +549,7 @@ budget:
 - **位于 SOCKS5 代理之后** —— 开箱即支持。
 - **`status` 显示未运行，但实际在运行** —— 在 systemd 下这是预期现象：改用 `systemctl --user status agentstore`。
 - **禁用会话备份** —— 在 config.yaml 中设 `sync.enabled: false`。
-- **MinIO 报告磁盘空间不足 / 写入开始失败（502），但 bucket 看起来很小** —— 失败的 PUT 会在 `<minio-data>/.minio.sys/tmp` 中残留分片（在上游风暴后曾观察到 14-16 GB；删除 bucket 对象并不会释放它们）。用 `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` 清理（MinIO 约 24 小时后会自动 GC；故障期间可提前运行，并让写入方静默）。同时检查向量存储清单的增长：`lancedb_s3` 现在每 `optimize_every_commits`（默认 50）自优化一次；较旧的安装可以手动压实：停止写入方，运行 `table.optimize(cleanup_older_than=timedelta(0))`（耗时数分钟，无损），然后恢复。
+- **MinIO 报告磁盘空间不足 / 写入开始失败（502），但 bucket 看起来很小** —— 失败的 PUT 会在 `<minio-data>/.minio.sys/tmp` 中残留分片（在上游风暴后曾观察到 14-16 GB；删除 bucket 对象并不会释放它们）。用 `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` 清理（MinIO 约 24 小时后会自动 GC；故障期间可提前运行，并让写入方静默）。同时检查向量存储清单的增长：`lancedb_s3` 每 `optimize_every_commits`（默认 50）自优化一次。`agentstore storage cleanup` 默认仅做元数据预览，估算可回收的旧版本/未验证 S3 空间，不修改数据；停止服务及所有其他写入方后，`agentstore storage cleanup --force` 执行 LanceDB 原生 `optimize(cleanup_older_than=0, delete_unverified=True)`（仅在无并发读/写者时安全，旧版本不可回滚）。
 - **记忆超过约 10000 条后 `mem list` 看起来被截断** —— 调高 config.yaml 中的 `memory.list_top_k`（默认 10000），或用 `mem list --size 50 --page N` 翻页。
 
 ## 11. 命令速查表
@@ -555,6 +560,7 @@ agentstore start|stop|restart|status|logs|doctor|version
 agentstore usage [--days N] [--s3]               # token/S3 usage & budgets (see §8)
 agentstore service install|uninstall
 agentstore embedder prefetch [--check|--offline] [--cache-dir PATH]
+agentstore storage cleanup [--target vectors] [--force]              # 预估 / 执行 LanceDB 旧版本清理
 agentstore setup --write [--port auto|--port <p>] [--prefetch]
 # memories / knowledge / artifacts
 agentstore mem add|search|list|get|delete|clear|tag

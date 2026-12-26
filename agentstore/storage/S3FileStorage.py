@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 from ..usage import current_s3_scope
 from .FileBufferedReader import FileBufferedReader
+from .read_cache import ReadCache, _read_cached_with_etag
 from .run_async import run_async
 from .storage import Storage
 
@@ -38,6 +39,7 @@ class S3FileStorage(Storage):
         self.storage_path = storage_path
         self._bucket, self._prefix = self._parse_s3_path(storage_path)
         self._metrics = s3_metrics
+        self._read_cache = ReadCache()
 
         self.s3 = boto3.client(
             "s3",
@@ -91,6 +93,14 @@ class S3FileStorage(Storage):
             return
         self._metrics.record(op, nbytes, scope=self._s3_scope(file_path))
 
+    def _cache(self) -> ReadCache:
+        # Tests sometimes construct S3FileStorage via __new__ with only the old attributes.
+        cache = self.__dict__.get("_read_cache")
+        if cache is None:
+            cache = ReadCache()
+            self._read_cache = cache
+        return cache
+
     async def put_if_absent(self, file_path: str, data: BinaryIO | str) -> bool:
         """IfNoneMatch='*' atomic create-if-absent.
 
@@ -103,16 +113,27 @@ class S3FileStorage(Storage):
 
         def put():
             try:
-                self.s3.put_object(Bucket=self._bucket, Key=key, Body=body, ContentLength=len(body), IfNoneMatch="*")
+                resp = self.s3.put_object(
+                    Bucket=self._bucket, Key=key, Body=body, ContentLength=len(body), IfNoneMatch="*"
+                )
                 self._record(file_path, "put", len(body))
-                return True
+                return resp
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
                     self._record(file_path, "put", 0)
-                    return False
+                    return None
                 raise
 
-        return await run_async(put)
+        resp = await run_async(put)
+        if resp is None:
+            self._cache().invalidate(file_path)
+            return False
+        etag = (resp.get("ETag") or "").strip('"') if isinstance(resp, dict) else ""
+        if isinstance(data, str):
+            self._cache().put(file_path, etag, len(body), None, data)
+        else:
+            self._cache().invalidate(file_path)
+        return True
 
     async def read_with_etag(self, file_path: str) -> tuple[str, str]:
         """Content + S3 ETag (p6 merge-write CAS primitive)"""
@@ -134,8 +155,8 @@ class S3FileStorage(Storage):
         self._record(file_path, "get", content_length)
         return resp["Body"].read().decode("utf-8"), etag
 
-    async def head_etag(self, file_path: str) -> str:
-        """ETag only via HEAD (cheap probe for etag-cached readers; no body transfer)"""
+    async def head_stat(self, file_path: str) -> dict:
+        """Object metadata via HEAD (ETag + size + last-modified); no body transfer."""
         key = self._full_key(file_path)
 
         def head():
@@ -149,7 +170,22 @@ class S3FileStorage(Storage):
                 raise FileNotFoundError(file_path) from e
             raise
         self._record(file_path, "head", 0)
-        return (resp.get("ETag") or "").strip('"')
+        return {
+            "etag": (resp.get("ETag") or "").strip('"'),
+            "size": resp.get("ContentLength"),
+            "last_modified": resp.get("LastModified"),
+        }
+
+    async def head_etag(self, file_path: str) -> str:
+        """ETag only via HEAD (cheap probe for etag-cached readers; no body transfer)"""
+        return (await self.head_stat(file_path)).get("etag", "")
+
+    async def read_cached_with_etag(self, file_path: str) -> tuple[str, str]:
+        return await _read_cached_with_etag(self, file_path, self._cache())
+
+    async def read_text_cached(self, file_path: str) -> str:
+        content, _ = await self.read_cached_with_etag(file_path)
+        return content
 
     async def put_if_match(self, file_path: str, data: str, etag: str) -> tuple[bool, str]:
         """IfMatch=etag optimistic CAS (EOS verified to support PreconditionFailed; p6 merge-write primitive)"""
@@ -171,7 +207,12 @@ class S3FileStorage(Storage):
                     return False, ""
                 raise
 
-        return await run_async(put)
+        ok, new_etag = await run_async(put)
+        if ok:
+            self._cache().put(file_path, new_etag, len(body), None, data)
+        else:
+            self._cache().invalidate(file_path)
+        return ok, new_etag
 
     async def store(self, file_path: str, data: BinaryIO | str, overwrite: bool = False) -> str:
         key = self._full_key(file_path)
@@ -181,24 +222,29 @@ class S3FileStorage(Storage):
             def upload():
                 if isinstance(data, str):
                     body = data.encode("utf-8")
-                    self.s3.put_object(Bucket=self._bucket, Key=key, Body=body, ContentLength=len(body))
+                    resp = self.s3.put_object(Bucket=self._bucket, Key=key, Body=body, ContentLength=len(body))
                     self._record(file_path, "put", len(body))
+                    return (resp or {}).get("ETag")
+                if hasattr(data, "read"):
+                    try:
+                        data.seek(0, os.SEEK_END)
+                        nbytes = data.tell()
+                    except (AttributeError, OSError, TypeError, ValueError):
+                        nbytes = 0
+                    finally:
+                        data.seek(0)
+                    self.s3.upload_fileobj(data, self._bucket, key)
+                    self._record(file_path, "put", nbytes)
                 else:
-                    if hasattr(data, "read"):
-                        try:
-                            data.seek(0, os.SEEK_END)
-                            nbytes = data.tell()
-                        except (AttributeError, OSError, TypeError, ValueError):
-                            nbytes = 0
-                        finally:
-                            data.seek(0)
-                        self.s3.upload_fileobj(data, self._bucket, key)
-                        self._record(file_path, "put", nbytes)
-                    else:
-                        self.s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentLength=len(data))
-                        self._record(file_path, "put", len(data))
+                    self.s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentLength=len(data))
+                    self._record(file_path, "put", len(data))
+                return None
 
-            await run_async(upload)
+            etag = await run_async(upload)
+            if isinstance(data, str) and etag:
+                self._cache().put(file_path, str(etag).strip('"'), len(data.encode("utf-8")), None, data)
+            else:
+                self._cache().invalidate(file_path)
 
         return f"s3://{self._bucket}/{key}"
 
@@ -285,7 +331,9 @@ class S3FileStorage(Storage):
             self._record(source_file_path, "copy", 0)
             return f"s3://{self._bucket}/{dst_key}"
 
-        return await run_async(copy)
+        res = await run_async(copy)
+        self._cache().invalidate(destination_file_path)
+        return res
 
     async def remove(self, file_path: str) -> None:
         key = self._full_key(file_path)
@@ -295,6 +343,7 @@ class S3FileStorage(Storage):
             self._record(file_path, "del", 0)
 
         await run_async(rm)
+        self._cache().invalidate(file_path)
 
     async def list_files(self, directory_path: str, recursive: bool = False) -> list[str]:
         # Join S3 prefix: bucket prefix + directory path
@@ -338,3 +387,4 @@ class S3FileStorage(Storage):
                     self._record(root_path or "", "del", 0)
 
         await run_async(rm_all)
+        self._cache().clear()

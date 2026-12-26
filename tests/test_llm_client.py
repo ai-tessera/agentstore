@@ -93,6 +93,24 @@ budget:
         assert config.daily_s3_ops_limit == 0
         assert config.daily_s3_bytes_limit == 0
 
+    def test_llm_rate_limit_defaults(self, config_file):
+        config = AgentStoreConfig(config_file)
+        assert config.llm_calls_per_minute_limit == 60
+        assert config.llm_calls_per_session_per_minute_limit == 10
+
+    def test_llm_rate_limit_zero_disables(self, tmp_path):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(
+            """
+budget:
+  llm_calls_per_minute_limit: 0
+  llm_calls_per_session_per_minute_limit: 0
+"""
+        )
+        config = AgentStoreConfig(str(cfg))
+        assert config.llm_calls_per_minute_limit == 0
+        assert config.llm_calls_per_session_per_minute_limit == 0
+
     def test_build_mem0_config(self, config_file):
         config = AgentStoreConfig(config_file)
         mem0_config = config.build_mem0_config()

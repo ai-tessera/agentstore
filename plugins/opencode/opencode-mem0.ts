@@ -104,6 +104,31 @@ function loadCaptureEvery(): number {
   return Number.isInteger(v) && v >= 1 ? v : 10;
 }
 
+function loadNonNegativeSetting(key: string, fallback: number): number {
+  const raw = loadSettings()[key];
+  const v = Number(raw);
+  return raw !== undefined && raw !== null && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
+/**
+ * Minimum interval between automatic compaction summaries and compaction-time
+ * recall searches for the same session. A repeating compaction loop otherwise
+ * calls mem0.add(infer=true) + mem0.search on every compaction (LLM + S3 storm).
+ * 0 disables the throttle.
+ */
+function loadCompactionMinIntervalMs(): number {
+  return loadNonNegativeSetting("compaction_min_interval_seconds", 1800) * 1000;
+}
+
+/**
+ * Minimum interval between non-explicit automatic recall searches (prompt
+ * recall, resume recall, bash-error lookup) for the same session. Explicit
+ * search_memories tool calls are never throttled. 0 disables the throttle.
+ */
+function loadAutoRecallMinIntervalMs(): number {
+  return loadNonNegativeSetting("auto_recall_min_interval_seconds", 60) * 1000;
+}
+
 /**
  * Host agent identity written into memory metadata.source (pland #37 agent dimension).
  * The same plugin code runs inside OpenCode and zl (Zhanlu CLI); the installer writes a
@@ -392,6 +417,31 @@ const AgentStorePlugin: Plugin = async (ctx, options) => {
   }
 
   const captureBuffers = loadCaptureBuffers();
+
+  // Per-session compaction throttle/dedupe state. Bounded by the number of sessions
+  // seen by this process; entries are tiny. A repeated compaction with identical
+  // stats does not re-add an identical session_state summary, and a stuck loop is
+  // additionally capped to one compaction-side operation per interval.
+  const compactionState = new Map<string, { lastRunAt: number; lastSummary: string }>();
+
+  // Per-session/key timestamps for non-explicit automatic recall searches.
+  const autoRecallState = new Map<string, number>();
+
+  function allowAutomaticRecall(sid: string, key: string): boolean {
+    const intervalMs = loadAutoRecallMinIntervalMs();
+    if (intervalMs <= 0) return true;
+    const now = Date.now();
+    const mapKey = `${sid}\u0000${key}`;
+    const last = autoRecallState.get(mapKey);
+    if (last !== undefined && now - last < intervalMs) return false;
+    autoRecallState.set(mapKey, now);
+    if (autoRecallState.size > 512) {
+      for (const [k, ts] of autoRecallState) {
+        if (now - ts >= intervalMs) autoRecallState.delete(k);
+      }
+    }
+    return true;
+  }
 
   // Per-message capture length cap: mem0's infer path feeds each buffered text
   // to an LLM, so a single pasted log/dump would otherwise cost tens of
@@ -972,7 +1022,7 @@ Identity context (resolved at plugin startup):
     }
 
     const hasResume = RESUME_RE.test(safeText);
-    if (hasResume) {
+    if (hasResume && allowAutomaticRecall(sid, "resume-recall")) {
       try {
         const resumeFilters = globalSearch
           ? { OR: [{ user_id: "*" }] }
@@ -1006,7 +1056,7 @@ Identity context (resolved at plugin startup):
       } catch {}
     }
 
-    if (!hasResume) {
+    if (!hasResume && allowAutomaticRecall(sid, "prompt-recall")) {
       try {
         const msgFilters = globalSearch
           ? { OR: [{ user_id: "*" }] }
@@ -1182,6 +1232,9 @@ Identity context (resolved at plugin startup):
         const errorQuery = errorLine.slice(0, 80);
         if (errorQuery.length < 10) return;
 
+        const sid = typeof input?.sessionID === "string" && input.sessionID ? input.sessionID : sessionId;
+        if (!allowAutomaticRecall(sid, "error-recall")) return;
+
         const errorFilters = globalSearch
           ? { OR: [{ user_id: "*" }] }
           : {
@@ -1222,26 +1275,41 @@ Identity context (resolved at plugin startup):
         const buf = captureBuffers.get(sid);
         if (buf && buf.length > 0) await flushBuffer(sid, "pre-compaction");
       }
+
+      // Guard against compaction loops: at most one compaction-side add/search per
+      // session per interval. Explicit add_memory/search_memories are unaffected.
+      const now = Date.now();
+      const state = compactionState.get(compactSessionId);
+      const minIntervalMs = loadCompactionMinIntervalMs();
+      if (minIntervalMs > 0 && state && now - state.lastRunAt < minIntervalMs) {
+        return;
+      }
       const summaryContent = `Session compacting. Project: ${appId}. Branch: ${branch}. Session: ${compactSessionId}. Stats: ${stats.adds} memories stored, ${stats.searches} searches, ${stats.messages} messages.`;
-      Promise.resolve().then(async () => {
-        try {
-          await mem0.add([{ role: "user", content: summaryContent }], {
-            user_id: userId,
-            app_id: appId,
-            metadata: {
-              type: "session_state",
-              // Must stay AGENT_SOURCE (not "pre-compaction"): metadata.source feeds the
-              // session agent dimension server-side; the pipeline flavor is already
-              // carried by type:"session_state" + flush_reason.
-              source: AGENT_SOURCE,
-              flush_reason: "pre-compaction",
-              session_id: compactSessionId,
-              branch,
-            },
-            infer: true,
-          } as any);
-        } catch {}
-      });
+      const nextState = { lastRunAt: now, lastSummary: state?.lastSummary ?? "" };
+      compactionState.set(compactSessionId, nextState);
+
+      if (nextState.lastSummary !== summaryContent) {
+        Promise.resolve().then(async () => {
+          try {
+            await mem0.add([{ role: "user", content: summaryContent }], {
+              user_id: userId,
+              app_id: appId,
+              metadata: {
+                type: "session_state",
+                // Must stay AGENT_SOURCE (not "pre-compaction"): metadata.source feeds the
+                // session agent dimension server-side; the pipeline flavor is already
+                // carried by type:"session_state" + flush_reason.
+                source: AGENT_SOURCE,
+                flush_reason: "pre-compaction",
+                session_id: compactSessionId,
+                branch,
+              },
+              infer: true,
+            } as any);
+            nextState.lastSummary = summaryContent;
+          } catch {}
+        });
+      }
 
       const compactFilters = globalSearch
         ? { OR: [{ user_id: "*" }] }

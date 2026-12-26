@@ -40,19 +40,20 @@ agentstore backup && agentstore restore --all          # session backup & restor
 
 ## 核心命令
 
-| 命令                                              | 用途                                            |
-| ------------------------------------------------- | ----------------------------------------------- |
-| `agentstore start\|stop\|restart\|status\|doctor` | 服务管理与健康检查（`-v`/`--version` 打印版本） |
-| `agentstore mem add\|search\|list\|get\|delete`   | 记忆操作                                        |
-| `agentstore session list\|show\|replay\|delete`   | 会话时间线（消息/情节回放）与级联删除           |
-| `agentstore import docs\|opencode\|zl\|codex`     | 知识 / 历史导入（`--all-projects` 自动发现）    |
-| `agentstore knowledge list\|get`                  | 知识清单（`import docs` 的读侧）                |
-| `agentstore backup` · `restore <id>\|--all`       | 会话备份与跨设备恢复                            |
-| `agentstore art save\|get\|list\|delete`          | 产物托管                                        |
-| `agentstore consolidate status\|trigger\|retry`   | 情节/规则/任务提炼                              |
-| `agentstore migrate vectors\|verify\|reembed`     | 向量后端迁移、校验与原位重新嵌入                |
-| `agentstore service install`                      | systemd/launchd 自启动（幂等；凭据校验后启动）  |
-| `agentstore uninstall`                            | 卸载（精确还原 OpenCode 配置；保留凭据）        |
+| 命令                                                      | 用途                                            |
+| --------------------------------------------------------- | ----------------------------------------------- |
+| `agentstore start\|stop\|restart\|status\|doctor`         | 服务管理与健康检查（`-v`/`--version` 打印版本） |
+| `agentstore mem add\|search\|list\|get\|delete`           | 记忆操作                                        |
+| `agentstore session list\|show\|replay\|delete`           | 会话时间线（消息/情节回放）与级联删除           |
+| `agentstore import docs\|opencode\|zl\|codex`             | 知识 / 历史导入（`--all-projects` 自动发现）    |
+| `agentstore knowledge list\|get`                          | 知识清单（`import docs` 的读侧）                |
+| `agentstore backup` · `restore <id>\|--all`               | 会话备份与跨设备恢复                            |
+| `agentstore art save\|get\|list\|delete`                  | 产物托管                                        |
+| `agentstore consolidate status\|trigger\|retry`           | 情节/规则/任务提炼                              |
+| `agentstore migrate vectors\|verify\|reembed`             | 向量后端迁移、校验与原位重新嵌入                |
+| `agentstore storage cleanup [--target vectors] [--force]` | 预估/清理 LanceDB 旧版本与未验证 S3 文件        |
+| `agentstore service install`                              | systemd/launchd 自启动（幂等；凭据校验后启动）  |
+| `agentstore uninstall`                                    | 卸载（精确还原 OpenCode 配置；保留凭据）        |
 
 ## 支持矩阵
 

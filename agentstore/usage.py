@@ -24,13 +24,21 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from datetime import UTC, datetime, timedelta
+
+from .storage.read_cache import read_cached_with_etag
 
 logger = logging.getLogger(__name__)
 
 # Scope attribution for mem0-path calls: _suggest_tags sets "tags"; everything else
 # flowing through the mem0 LLM (add infer, future mem0-internal calls) lands in "mem0_infer".
 current_scope: contextvars.ContextVar[str] = contextvars.ContextVar("agentstore_usage_scope", default="mem0_infer")
+
+# Session attribution for per-session LLM call rate limiting (set around add_messages).
+current_session_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "agentstore_usage_session_id", default=None
+)
 
 # S3 scope override for work whose storage calls cannot be classified by key prefix alone
 # (sync writes sessions/ but is not interactive memory traffic). Unset -> prefix mapping.
@@ -39,10 +47,15 @@ current_s3_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("a
 USAGE_KEY = "usage/state.json"
 _RETENTION_DAYS = 31
 _FLUSH_INTERVAL = 60.0
+_RATE_WINDOW_SECONDS = 60.0
 
 
 class BudgetExceeded(Exception):
     """Raised at LLM chokepoints when the daily token budget is reached (pre-call)."""
+
+
+class LLMRateLimitExceeded(BudgetExceeded):
+    """Raised at LLM chokepoints when the per-minute call rate limit is reached."""
 
 
 class S3BudgetExceeded(Exception):
@@ -293,6 +306,8 @@ class UsageService:
         s3_metrics: S3Metrics | None = None,
         daily_s3_ops_limit: int = 30000,
         daily_s3_bytes_limit: int = 3 * 1024**3,
+        llm_calls_per_minute_limit: int = 0,
+        llm_calls_per_session_per_minute_limit: int = 0,
     ):
         self._storage = storage
         self._limit = int(daily_limit or 0)
@@ -300,6 +315,12 @@ class UsageService:
         self._s3 = s3_metrics
         self._s3_ops_limit = max(0, int(daily_s3_ops_limit or 0))
         self._s3_bytes_limit = max(0, int(daily_s3_bytes_limit or 0))
+        self._llm_calls_per_minute_limit = max(0, int(llm_calls_per_minute_limit or 0))
+        self._llm_calls_per_session_per_minute_limit = max(0, int(llm_calls_per_session_per_minute_limit or 0))
+        self._rate_lock = threading.Lock()
+        self._global_call_times: deque[float] = deque()
+        self._session_call_times: dict[str, deque[float]] = {}
+        self._clock = time.monotonic
         self._lock = asyncio.Lock()
         self._days: dict[str, dict] = {}
         self._s3_remote: dict = {}
@@ -352,12 +373,79 @@ class UsageService:
         return self._limit > 0 and self.today_total() >= self._limit
 
     def guard(self):
-        """Budget gate placed before every LLM call. Raises BudgetExceeded when over limit."""
+        """Budget gate placed before every LLM call. Raises BudgetExceeded when over limit,
+        or LLMRateLimitExceeded when a per-minute call limit would be exceeded. Allowed
+        calls consume a rate-limit slot even if the provider call later fails."""
         if self.exceeded():
             raise BudgetExceeded(
                 f"daily token budget reached ({self.today_total()}/{self._limit}); "
                 "new LLM calls are blocked until UTC midnight or budget.daily_token_limit is raised"
             )
+        self._check_rate_limit()
+
+    def _check_rate_limit(self):
+        if not self._llm_calls_per_minute_limit and not self._llm_calls_per_session_per_minute_limit:
+            return
+        now = self._clock()
+        session_id = current_session_id.get()
+        with self._rate_lock:
+
+            def _prune(q: deque[float]) -> None:
+                while q and now - q[0] >= _RATE_WINDOW_SECONDS:
+                    q.popleft()
+
+            _prune(self._global_call_times)
+            if self._llm_calls_per_minute_limit and len(self._global_call_times) >= self._llm_calls_per_minute_limit:
+                raise LLMRateLimitExceeded(
+                    f"LLM call rate limit reached ({self._llm_calls_per_minute_limit}/min, all sessions); "
+                    "retry after the sliding 60s window"
+                )
+            session_q = None
+            if session_id and self._llm_calls_per_session_per_minute_limit:
+                session_q = self._session_call_times.setdefault(session_id, deque())
+                _prune(session_q)
+                if len(session_q) >= self._llm_calls_per_session_per_minute_limit:
+                    raise LLMRateLimitExceeded(
+                        f"LLM call rate limit reached for session {session_id} "
+                        f"({self._llm_calls_per_session_per_minute_limit}/min); retry after the sliding 60s window"
+                    )
+            if self._llm_calls_per_minute_limit:
+                self._global_call_times.append(now)
+            if session_q is not None:
+                session_q.append(now)
+            if len(self._session_call_times) > 512:
+                stale = [
+                    sid for sid, q in self._session_call_times.items() if not q or now - q[-1] >= _RATE_WINDOW_SECONDS
+                ]
+                for sid in stale:
+                    self._session_call_times.pop(sid, None)
+
+    def rate_limit_status(self) -> dict:
+        """Current LLM per-minute call limiter status (global window + active session window)."""
+        now = self._clock()
+        session_id = current_session_id.get()
+        with self._rate_lock:
+
+            def _recent(q: deque[float]) -> int:
+                while q and now - q[0] >= _RATE_WINDOW_SECONDS:
+                    q.popleft()
+                return len(q)
+
+            global_used = _recent(self._global_call_times)
+            session_used = None
+            if session_id and self._llm_calls_per_session_per_minute_limit:
+                session_used = _recent(self._session_call_times.get(session_id, deque()))
+            return {
+                "llm_calls_per_minute": {
+                    "limit": self._llm_calls_per_minute_limit,
+                    "used": global_used,
+                },
+                "llm_calls_per_session_per_minute": {
+                    "limit": self._llm_calls_per_session_per_minute_limit,
+                    "used": session_used,
+                },
+                "window_seconds": int(_RATE_WINDOW_SECONDS),
+            }
 
     # ------------------------------------------------------------------
     # S3 soft quota (bill guard for automatic background work only)
@@ -492,7 +580,7 @@ class UsageService:
         cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - _RETENTION_DAYS * 86400))
         for _ in range(3):
             try:
-                content, etag = await self._storage.read_with_etag(USAGE_KEY)
+                content, etag = await read_cached_with_etag(self._storage, USAGE_KEY)
                 remote = json.loads(content)
             except (FileNotFoundError, json.JSONDecodeError):
                 remote, etag = {"days": {}}, None
@@ -585,6 +673,7 @@ class UsageService:
             },
             "by_scope": {k: {**v, "total": v["prompt"] + v["completion"]} for k, v in by_scope.items()},
             "days": history,
+            "llm_rate_limit": self.rate_limit_status(),
         }
         if self._s3:
             pending = self._s3.snapshot()

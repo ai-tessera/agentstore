@@ -51,13 +51,13 @@ bumping the distiller's prompt version re-distills everything.
 
 ### 2.3 When memories join the conversation
 
-| Moment                                  | What gets injected                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------- |
-| first message of a session              | prior-context block: memory counts, top memories, rules, interrupted task cards |
-| every message                           | up to 5 relevant memories (`Relevant memories`)                                 |
-| task cards                              | deterministic — always injected for the matching project+branch scene           |
-| every 5th message                       | a reminder for the agent to save new decisions itself                           |
-| "remember / recall / 记住" in a message | an explicit save/search nudge                                                   |
+| Moment                                  | What gets injected                                                                                         |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| first message of a session              | prior-context block: memory counts, top memories, rules, interrupted task cards                            |
+| messages (throttled per session)        | up to 5 relevant memories (`Relevant memories`), at most once per `auto_recall_min_interval_seconds` (60s) |
+| task cards                              | deterministic — always injected for the matching project+branch scene                                      |
+| every 5th message                       | a reminder for the agent to save new decisions itself                                                      |
+| "remember / recall / 记住" in a message | an explicit save/search nudge                                                                              |
 
 ### 2.4 Tuning
 
@@ -65,6 +65,7 @@ bumping the distiller's prompt version re-distills everything.
   applies live — no restart). Leftover buffered messages flush before context
   compaction; on process exit an un-flushed remainder (< N) is lost, and
   consolidation is the backstop.
+- **Automatic-operation throttles**: `{"compaction_min_interval_seconds": 1800, "auto_recall_min_interval_seconds": 60}` in `~/.mem0/settings.json` (defaults shown; `0` disables a throttle). The compaction gate covers pre-compaction `session_state` summary writes (identical summaries are also deduplicated) and compaction-time recall searches; the auto-recall gate covers prompt, resume, and bash-error recall searches. Explicit `add_memory`/`search_memories` are not throttled.
 - **Disable the idle loop**: `consolidation.auto: false` in `config.yaml`, then
   `agentstore consolidate trigger` manually when you want a round.
 - **Session backup cadence**: sync writes per-message deltas while a session is
@@ -649,6 +650,8 @@ curl localhost:8080/usage     # same as JSON (GET /usage)
 # config.yaml — top-level section (do NOT put under llm:, which mem0 consumes wholesale)
 budget:
   daily_token_limit: 2000000 # tokens/day, UTC; 0 = unlimited (default)
+  llm_calls_per_minute_limit: 60 # sliding 60s call cap across all sessions; 0 = unlimited
+  llm_calls_per_session_per_minute_limit: 10 # sliding 60s call cap per memory session; 0 = unlimited
 ```
 
 When the day's total reaches the limit, **new LLM calls are blocked until UTC midnight**, degrading gracefully per path — nothing errors, nothing is lost:
@@ -659,6 +662,8 @@ When the day's total reaches the limit, **new LLM calls are blocked until UTC mi
 - **Batch tagging** is skipped silently (existing degradation behavior).
 
 The budget is a **soft limit**: counters flush every 60s and multi-device pools merge asynchronously, so a burst can overshoot slightly before the gate engages.
+
+The per-minute call limits use an in-process sliding 60s window (global and per `session_id`) and are checked before every LLM call. A call that is allowed consumes a slot even if the provider call later fails; over-limit calls raise the same `BudgetExceeded` degradation path as the daily cap (nothing is lost) and become available again as the window slides. `agentstore usage` reports the current global window under `LLM rate:`.
 
 ### Daily S3 budget
 
@@ -702,7 +707,7 @@ This is a bill guard for automatic background work, not a hard wall on interacti
 - **Behind a SOCKS5 proxy** — Supported out of the box.
 - **`status` says not running but it is** — Expected under systemd: use `systemctl --user status agentstore`.
 - **Disable session backup** — `sync.enabled: false` in config.yaml.
-- **MinIO reports low disk / writes start failing (502) while buckets look small** — failed PUTs leave staged parts in `<minio-data>/.minio.sys/tmp` (observed 14-16 GB after upstream storms; deleting bucket objects does NOT free them). Clean with `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` (MinIO auto-GCs after ~24 h; run sooner during incidents, with writers quiesced). Also check vector-store manifest growth: `lancedb_s3` now self-optimizes every `optimize_every_commits` (default 50); older installs can compact manually: stop writers, run `table.optimize(cleanup_older_than=timedelta(0))` (minutes, lossless), then resume.
+- **MinIO reports low disk / writes start failing (502) while buckets look small** — failed PUTs leave staged parts in `<minio-data>/.minio.sys/tmp` (observed 14-16 GB after upstream storms; deleting bucket objects does NOT free them). Clean with `find <minio-data>/.minio.sys/tmp -type f -mmin +120 -delete` (MinIO auto-GCs after ~24 h; run sooner during incidents, with writers quiesced). Also check vector-store manifest growth: `lancedb_s3` self-optimizes every `optimize_every_commits` (default 50). `agentstore storage cleanup` previews reclaimable old-version/unverified S3 space by default (metadata-only, no changes); after stopping the service and all other writers, `agentstore storage cleanup --force` executes LanceDB native `optimize(cleanup_older_than=0, delete_unverified=True)` (safe with no concurrent readers/writers, irreversible for old versions).
 - **More than ~10000 memories and `mem list` looks truncated** — Raise `memory.list_top_k` in config.yaml (default 10000), or page through with `mem list --size 50 --page N`.
 
 ## 11. Command Cheatsheet
@@ -713,6 +718,7 @@ agentstore start|stop|restart|status|logs|doctor|version
 agentstore usage [--days N] [--s3]               # token/S3 usage & budgets (see §8)
 agentstore service install|uninstall
 agentstore embedder prefetch [--check|--offline] [--cache-dir PATH]
+agentstore storage cleanup [--target vectors] [--force]              # preview / execute LanceDB old-version cleanup
 agentstore setup --write [--port auto|--port <p>] [--prefetch]
 # memories / knowledge / artifacts
 agentstore mem add|search|list|get|delete|clear|tag

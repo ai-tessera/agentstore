@@ -109,6 +109,7 @@ flowchart LR
 - **再蒸馏**：`_pending_sessions` 比较会话 `updated` 时间戳
   以及 `prompt_version`（开销小——无需下载 export.json）；再蒸馏会先删除旧的
   情节（审计事件 `replaced`；该非原子窗口是被接受的设计取舍），然后重新读取完整记录并写入新的。
+- **Stat+ETag 读取缓存**（`agentstore/storage/read_cache.py`）：小型 JSON/文本对象（sync cursor、consolidation state、usage state）按进程缓存，并用 `HEAD`（ETag + size）校验；仅首次读取或对象变化时才 `GET`。本地写入会更新/失效缓存，因此空闲轮询不再传输 body，但仍支付一次轻量 HEAD 请求。大对象（session export、artifact、hash sidecar）不进入文本缓存。
 - **召回**：所有 `type` 共用一个统一的向量集合；语义
   注入通道与类型无关（规则在存储文本中由 `compose_rule_text` 烘焙了 `[Rule]`/`[Pitfall Rule]`/`[Troubleshooting Rule]`
   前缀），而任务卡则完全绕过搜索，走
@@ -197,13 +198,13 @@ mem0 引擎之上的统一门面：
 
 ### 3.11 CLI（`agentstore_cli/`）
 
-- **命令组**：`mem`、`embedder`、`art`、`knowledge`、`import`（opencode/zl/codex/docs）、`consolidate`、`migrate`、`session`、`service`、`kmem`、`plugin`，外加普通命令 `backup`/`restore`/`usage`/`doctor`/`setup`/`uninstall`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`。
+- **命令组**：`mem`、`embedder`、`art`、`knowledge`、`import`（opencode/zl/codex/docs）、`consolidate`、`migrate`、`storage`、`session`、`service`、`kmem`、`plugin`，外加普通命令 `backup`/`restore`/`usage`/`doctor`/`setup`/`uninstall`/`version`/`start`/`stop`/`restart`/`status`/`logs`/`serve`。
 - **daemon.py**：daemon 生命周期（pid/端口/日志文件）、凭证合并、三级 `stop`（pid → 拒绝杀 systemd → 端口反查回退）、`status` 端口回退、启动时 MCP URL 漂移自愈。
 - **client.py**：轻量 REST 客户端；URL 解析链（`--url` > `$AGENTSTORE_URL` > 端口文件 > 8080）；默认 30s 请求超时；推断密集型命令选择 600s。
 
 ### 3.12 OpenCode 插件（`plugins/opencode/opencode-mem0.ts`，TypeScript）
 
-- **捕获**：`chat.message` 钩子缓冲每条用户消息，并每隔 `capture_every` 条消息（默认 10，`~/.mem0/settings.json`；发送即忘，失败时静默）提交累积的批次用于蒸馏；剩余缓冲在 `experimental.session.compacting` 时刷新；`tool.execute.after` 为项目内写入记录产物事件，否则保存产物副本；`tool.execute.before` 阻止对 MEMORY.md 的写入。
+- **捕获**：`chat.message` 钩子缓冲每条用户消息，并每隔 `capture_every` 条消息（默认 10，`~/.mem0/settings.json`；发送即忘，失败时静默）提交累积的批次用于蒸馏；剩余缓冲在 `experimental.session.compacting` 时刷新；`tool.execute.after` 为项目内写入记录产物事件，否则保存产物副本；`tool.execute.before` 阻止对 MEMORY.md 的写入。压缩侧摘要写入与召回搜索按会话节流（`compaction_min_interval_seconds`，默认 1800；相同摘要去重）；自动消息/resume/错误召回按会话节流（`auto_recall_min_interval_seconds`，默认 60）。显式记忆工具调用不受这些自动操作闸门限制。
 - **注入**：首消息系统上下文（记忆数、top 记忆、三种规则前缀、中断任务、范围指引）；transform 钩子是幂等的。
 - **健壮性**：服务不可达时静默降级；端口解析 `$AGENTSTORE_URL` > 端口文件 > 8080。
 - 无需 `MEM0_API_KEY`（自托管语义；回退到 `agentstore-local` 占位符）。
