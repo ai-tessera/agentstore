@@ -1,6 +1,6 @@
 # AgentStore 用户手册
 
-> 版本：0.0.2。面向终端用户 —— 一切操作都通过 `agentstore` CLI 完成。
+> 版本：0.0.3。面向终端用户 —— 一切操作都通过 `agentstore` CLI 完成。
 
 ## 1. 它是什么
 
@@ -114,7 +114,7 @@ Plugin installed → /home/you/.agentstore/plugins/opencode
 ```
 │ Credential exports (VECTOR_ACCESS_KEY) │ ✅ │ Set                            │
 │ S3 endpoint                            │ ✅ │ http://localhost:9000      │
-│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.2)  │
+│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.3)  │
 │ LLM endpoint                           │ ✅ │ http://your-gateway/v1          │
 │ fastembed dependency                   │ ✅ │ Installed                      │
 │ S3 bucket (your-bucket)                │ ✅ │ Read/write                     │

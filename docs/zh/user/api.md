@@ -1,6 +1,6 @@
 # AgentStore REST API 参考
 
-> Version 0.0.2。推荐使用 **交互式 Swagger UI**：`http://127.0.0.1:8080/docs`
+> Version 0.0.3。推荐使用 **交互式 Swagger UI**：`http://127.0.0.1:8080/docs`
 > （静态资源已随包内置 —— 无需 CDN/互联网即可使用）；
 > 原始 schema 位于 `/openapi.json`（可导入 Apifox/Postman）。
 
@@ -12,7 +12,7 @@
 | 鉴权           | 无 —— 设计上仅限回环访问。未加网关时切勿将端口暴露到局域网                 |
 | 远程浏览器访问 | `ssh -L 8080:127.0.0.1:8080 <host>`（VS Code Remote 会自动转发）           |
 | 写入           | **同步** —— add/import 返回 `200` 即表示数据已持久化                       |
-| 健康检查       | `GET /health` → `{"status":"ok","service":"agentstore","version":"0.0.2"}` |
+| 健康检查       | `GET /health` → `{"status":"ok","service":"agentstore","version":"0.0.3"}` |
 | mem0 SDK 探测  | `GET /v1/ping/` → `{"status":"ok", ...}`                                   |
 | MCP            | Streamable HTTP 挂载于 `/mcp`（10 个工具，见 §6）                          |
 

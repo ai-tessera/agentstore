@@ -25,7 +25,7 @@ Platforms: **linux-x86_64, darwin-arm64** — both built on one Linux host (mac 
 ./scripts/build_release.sh --smoke
 
 # 3. Tag → CI rebuilds (Linux executes tests; macOS is cross-assembled) and publishes
-git tag -a v0.0.2 -m "release: v0.0.2" && git push --tags
+git tag -a v0.0.3 -m "release: v0.0.3" && git push --tags
 ```
 
 Options: `--platforms linux-x86_64,darwin-arm64` · `--mirror <pypi mirror>` (default tuna; use `https://pypi.org/simple` overseas/CI) · `--pbs-base <URL>` (CPython runtime download source; default official GitHub) · `--verify` (in-artifact pytest + isolated-HOME full-lifecycle smoke).

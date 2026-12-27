@@ -25,7 +25,7 @@
 ./scripts/build_release.sh --smoke
 
 # 3. Tag → CI rebuilds (Linux executes tests; macOS is cross-assembled) and publishes
-git tag -a v0.0.2 -m "release: v0.0.2" && git push --tags
+git tag -a v0.0.3 -m "release: v0.0.3" && git push --tags
 ```
 
 选项：`--platforms linux-x86_64,darwin-arm64` · `--mirror <pypi mirror>`（默认 tuna；海外/CI 使用 `https://pypi.org/simple`）· `--pbs-base <URL>`（CPython 运行时下载源；默认官方 GitHub）· `--verify`（产物内 pytest + 隔离 HOME 的完整生命周期冒烟测试）。

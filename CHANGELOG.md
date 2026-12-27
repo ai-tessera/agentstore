@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-27
+
 ### Added
 
 - OpenCode plugin: Chinese explicit-memory cues plus a standing preference-capture policy.
@@ -14,6 +16,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - LLM call rate limits (`budget.llm_calls_per_minute_limit`, default 60; `budget.llm_calls_per_session_per_minute_limit`, default 10; sliding 60s): excessive calls degrade through the existing `BudgetExceeded` paths, and `/usage` reports `llm_rate_limit`.
 - OpenCode plugin automatic-operation throttles: `compaction_min_interval_seconds` (default 1800) caps per-session compaction summary writes and compaction recall searches, while `auto_recall_min_interval_seconds` (default 60) caps automatic prompt/resume/error recall; explicit memory tools are unaffected.
 - `agentstore storage cleanup`: dry-run preview of reclaimable LanceDB old-version/unverified S3 objects by default; `--force` executes native `Table.optimize(cleanup_older_than=0, delete_unverified=True)` after refusing while the local service is running.
+- Write-path and full LLM-egress redaction (`redaction.enabled`, default off; legacy `consolidation.redaction.enabled` accepted): typed placeholders mask memory writes, metadata, managed cards, knowledge chunks, mem0 refinement/tagging, and consolidation; raw session and knowledge-source evidence objects stay verbatim.
 
 ### Changed
 

@@ -1,6 +1,6 @@
 # AgentStore User Manual
 
-> Version: 0.0.2. For end users — everything runs through the `agentstore` CLI.
+> Version: 0.0.3. For end users — everything runs through the `agentstore` CLI.
 
 ## 1. What It Is
 
@@ -155,7 +155,7 @@ Plugin installed → /home/you/.agentstore/plugins/opencode
 ```
 │ Credential exports (VECTOR_ACCESS_KEY) │ ✅ │ Set                            │
 │ S3 endpoint                            │ ✅ │ http://localhost:9000      │
-│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.2)  │
+│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.3)  │
 │ LLM endpoint                           │ ✅ │ http://your-gateway/v1          │
 │ fastembed dependency                   │ ✅ │ Installed                      │
 │ S3 bucket (your-bucket)                │ ✅ │ Read/write                     │
