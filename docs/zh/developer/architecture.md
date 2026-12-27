@@ -168,7 +168,7 @@ mem0 引擎之上的统一门面：
 - **空闲循环指数退避**：连续无工作的轮次会以指数方式增长睡眠间隔（`interval·2^streak`，上限为 `consolidation.idle_backoff_max_seconds`，默认 600s）；任何 sync 游标活动变化都会在循环层面重置 streak，因此活跃期保持基础间隔。
 - **规则重写语义**：增长的簇会重写其规则（删除旧向量条目，以合并的 refs 重新添加——零 LLM）。退役的状态指纹被标记为 `status=superseded`（+`superseded_by`），绝不按键删除，因为 CAS 合并写入是并集语义，只有键的**值**会传播（与任务 `done` 标记同一模式）；删除失败是 fail-closed（不重新添加，保留 donor 供下一轮），因此规则副本不会累积重复。状态条目是**精简的**（`{rule_id, member_ids, prompt_version, polarity, created_at}` 加上惰性添加的 `status`/`superseded_by`/`alias_fps`）——donor 的 `text`/`topic`/`refs` 会在任何破坏性步骤前按 `rule_id` 从 mem0 重新获取（重新获取失败则推迟合并，fail-closed）。规则条目经由并集 CAS 持久化在拆分文件 `consolidation/rules-state.json` 中；一旦拆分落地，主 `state.json` 会写入 `rules: {}`（保留我们加载与 CAS 之间由旧版本设备写入的条目——它们会在下一轮被排空），且 `_load_state` 会永久地重新排空传统主 `rules` 键（旧版本设备可能重新填充它），指纹冲突时以拆分副本为准。降级时（新版本清空 `rules: {}`，旧设备加载），旧设备会通过存储去重重新注册现有规则——有抖动但无重复。`agentstore consolidate gc` 通过独立的 CAS 读-改-写对**两个**状态文件清理 superseded/404 悬空的状态条目（默认 dry-run）。
 - **重试上限**：每个会话至多 `max_retries=3`；永久失败的会话可通过 `POST /consolidate/retry` 保持可重试。
-- **LLM 出口脱敏（可选，默认关闭）**：`consolidation.redaction.enabled` 用带类型的占位符在发往 LLM 的提示中遮蔽凭证（`agentstore/redaction.py` 中 8 个有序类别：私钥 / URL 凭证 / cookies / bearer+JWT / API 密钥 / 邮箱 / 长数字 / 高熵 ID）；存储保持逐字。适用于整合 LLM 位于 agent 信任域之外的部署。
+- **写入与 LLM 出口脱敏（可选，默认关闭）**：`redaction.enabled`（兼容旧别名 `consolidation.redaction.enabled`）会在写入记忆前以及所有 LLM 调用（mem0 提炼、打标、整合）前，用带类型的占位符遮蔽凭证（`agentstore/redaction.py` 中 8 个有序类别：私钥 / URL 凭证 / cookies / bearer+JWT / API 密钥 / 邮箱 / 长数字 / 高熵 ID）。原始会话/知识证据对象保持逐字，refs 仍能精确追溯到源文。
 
 ### 3.7 知识记忆（`agentstore/knowledge.py`）
 

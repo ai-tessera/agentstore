@@ -203,6 +203,15 @@ class AgentStoreConfig:
         return self._config.get("consolidation", {})
 
     @property
+    def redaction(self) -> dict:
+        """Typed-placeholder redaction config for writes and all LLM egress.
+
+        Returned raw (no default enabled key) so the shared resolver can fall
+        back to the legacy consolidation.redaction.enabled setting.
+        """
+        return self._config.get("redaction", {})
+
+    @property
     def budget(self) -> dict:
         """Cost governance (F14): top-level on purpose — must NOT live under `llm:`,
         which is passed wholesale into mem0's LLM config validation."""

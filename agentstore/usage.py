@@ -27,6 +27,7 @@ import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 
+from .redaction import redact_messages
 from .storage.read_cache import read_cached_with_etag
 
 logger = logging.getLogger(__name__)
@@ -703,28 +704,79 @@ class UsageService:
 # ----------------------------------------------------------------------
 
 
-def instrument_mem0_llm(mem0_llm, tracker: UsageService) -> bool:
-    """Wrap the mem0 LLM's inner OpenAI client so every mem0-originated chat call is
-    budget-gated (pre-call) and usage-recorded (post-call). Scope comes from the
-    `current_scope` contextvar ("tags" for _suggest_tags, "mem0_infer" otherwise).
+def _instrument_generate_response(mem0_llm, state: dict) -> None:
+    """Provider-agnostic redaction fallback: wrap mem0's generate_response so
+    non-OpenAI clients still cannot leak prompts, while the OpenAI-shaped wrapper
+    keeps token accounting."""
+    if getattr(mem0_llm, "_agentstore_generate_wrapped", False):
+        return
+    orig_generate = getattr(mem0_llm, "generate_response", None)
+    if not callable(orig_generate):
+        return
 
-    Returns False (no-op) for non-OpenAI-shaped providers — accounting degrades, never breaks.
+    def wrapped_generate(*args, **kwargs):
+        if state["redact_enabled"]:
+            if "messages" in kwargs:
+                redacted, n_masked = redact_messages(kwargs["messages"])
+                if n_masked:
+                    kwargs = {**kwargs, "messages": redacted}
+                    logger.info(f"redaction masked {n_masked} sensitive span(s) before mem0 LLM call")
+            elif args:
+                redacted, n_masked = redact_messages(args[0])
+                if n_masked:
+                    args = (redacted, *args[1:])
+                    logger.info(f"redaction masked {n_masked} sensitive span(s) before mem0 LLM call")
+        return orig_generate(*args, **kwargs)
+
+    mem0_llm.generate_response = wrapped_generate
+    mem0_llm._agentstore_generate_wrapped = True
+
+
+def instrument_mem0_llm(mem0_llm, tracker: UsageService | None = None, *, redact_enabled: bool | None = None) -> bool:
+    """Wrap the mem0 LLM so every mem0-originated chat call is budget-gated
+    (pre-call), redacted (when enabled), and usage-recorded (post-call).
+    Scope comes from the `current_scope` contextvar ("tags" for _suggest_tags,
+    "mem0_infer" otherwise). Re-instrumenting updates the tracker/redaction state
+    in place; a provider-agnostic generate_response wrapper covers non-OpenAI clients.
+
+    Returns False for non-OpenAI-shaped providers — token accounting degrades, never breaks.
     """
     try:
         completions = mem0_llm.client.chat.completions
         orig_create = completions.create
         if getattr(completions, "_agentstore_wrapped", False):
+            state = getattr(completions, "_agentstore_state", None)
+            if state is not None:
+                if tracker is not None:
+                    state["tracker"] = tracker
+                if redact_enabled is not None:
+                    state["redact_enabled"] = bool(redact_enabled)
+                _instrument_generate_response(mem0_llm, state)
             return True
     except AttributeError:
+        state = {"tracker": tracker, "redact_enabled": bool(redact_enabled)}
+        _instrument_generate_response(mem0_llm, state)
         logger.warning("mem0 LLM has no openai-shaped client; token accounting for mem0 path disabled")
         return False
 
+    state = {"tracker": tracker, "redact_enabled": bool(redact_enabled)}
+    _instrument_generate_response(mem0_llm, state)
+
     def wrapped(*args, **kwargs):
-        tracker.guard()
+        active = state["tracker"]
+        if active is not None:
+            active.guard()
+        if state["redact_enabled"]:
+            messages = kwargs.get("messages")
+            if messages is not None:
+                redacted, n_masked = redact_messages(messages)
+                if n_masked:
+                    kwargs = {**kwargs, "messages": redacted}
+                    logger.info(f"redaction masked {n_masked} sensitive span(s) before mem0 LLM call")
         resp = orig_create(*args, **kwargs)
         usage = getattr(resp, "usage", None)
-        if usage is not None:
-            tracker.record(
+        if active is not None and usage is not None:
+            active.record(
                 current_scope.get(),
                 getattr(usage, "prompt_tokens", 0) or 0,
                 getattr(usage, "completion_tokens", 0) or 0,
@@ -733,4 +785,5 @@ def instrument_mem0_llm(mem0_llm, tracker: UsageService) -> bool:
 
     completions.create = wrapped
     completions._agentstore_wrapped = True
+    completions._agentstore_state = state
     return True

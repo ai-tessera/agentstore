@@ -1,9 +1,9 @@
-"""Typed-placeholder redaction for LLM egress (config-gated, default off)
+"""Typed-placeholder redaction for LLM egress and memory writes (config-gated, default off)
 
-Masks credentials and sensitive identifiers in prompts BEFORE they leave for
-the extraction LLM. Storage stays verbatim (the bucket ACL is the trust
-boundary); this protects only the LLM egress path for deployments where the
-consolidation LLM is not in the same trust domain as the agent LLM.
+Masks credentials and sensitive identifiers before content leaves for any LLM
+or before derived memory text is written to the vector store. Raw session and
+knowledge-source evidence objects stay verbatim (the bucket ACL is the trust
+boundary), preserving traceability for refs.
 
 Eight ordered classes (order matters -- earlier rules shield later ones from
 misclassification):
@@ -44,8 +44,9 @@ Known limitations (v1):
     collateral (typed placeholder preserves the fact an ID existed)
 
 Usage:
-    from .redaction import redact
+    from .redaction import redact, redact_messages, redaction_enabled
     text, n = redact(prompt)
+    messages, n = redact_messages(messages)
 """
 
 from __future__ import annotations
@@ -118,3 +119,66 @@ def redact(text: str) -> tuple[str, int]:
     text, n = _HIGH_ENTROPY_RE.subn("[HIGH_ENTROPY_ID]", text)
     count += n
     return text, count
+
+
+def redact_messages(value):
+    """Recursively redact strings in message/content payloads.
+
+    Accepts a string, list, tuple, or dict (OpenAI/mem0 message shapes) and
+    returns (redacted_copy, span_count) without mutating the input.
+    """
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        out = []
+        count = 0
+        for item in value:
+            redacted, n = redact_messages(item)
+            out.append(redacted)
+            count += n
+        return out, count
+    if isinstance(value, tuple):
+        out = []
+        count = 0
+        for item in value:
+            redacted, n = redact_messages(item)
+            out.append(redacted)
+            count += n
+        return tuple(out), count
+    if isinstance(value, dict):
+        out = {}
+        count = 0
+        for key, item in value.items():
+            redacted, n = redact_messages(item)
+            out[key] = redacted
+            count += n
+        return out, count
+    return value, 0
+
+
+def redaction_enabled(config) -> bool:
+    """Resolve the shared redaction switch from config.
+
+    Precedence: top-level `redaction.enabled`, then the legacy
+    `consolidation.redaction.enabled` key. Defaults to False.
+    """
+    if config is None:
+        return False
+
+    def _get(obj, key):
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    top = _get(config, "redaction")
+    if isinstance(top, bool):
+        return top
+    if isinstance(top, dict) and "enabled" in top:
+        return bool(top.get("enabled"))
+
+    consolidation = _get(config, "consolidation")
+    if isinstance(consolidation, dict):
+        legacy = consolidation.get("redaction")
+        if isinstance(legacy, dict) and "enabled" in legacy:
+            return bool(legacy.get("enabled"))
+    return False

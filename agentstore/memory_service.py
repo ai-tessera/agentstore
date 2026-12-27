@@ -21,6 +21,7 @@ from mem0 import Memory
 
 from .llm_client import AgentStoreConfig
 from .models import Artifact, MemoryItem, SearchResult
+from .redaction import redact, redact_messages, redaction_enabled
 from .storage.factory import get_file_storage
 from .usage import BudgetExceeded, current_scope, current_session_id
 
@@ -103,6 +104,7 @@ class MemoryService:
         # sync/hash_index/{uid}.json with etag-based CAS write (concurrent-safe).
         self._hash_set: dict[str, set[str]] = {}
         self._hash_set_etag: dict[str, str] = {}
+        self._redact_enabled = redaction_enabled(config)
         # Episode-count delta hooks (p7 episode counter): in-process callbacks fired with
         # negative deltas when episode-type memories are deleted, letting the consolidation
         # counter track deletions without a full pool scan. Registered by ConsolidationService.
@@ -139,14 +141,55 @@ class MemoryService:
             except Exception:
                 logger.warning("auto_capture delta hook failed (non-fatal)", exc_info=True)
 
+    def _is_redaction_enabled(self) -> bool:
+        """Lazy-compatible lookup: __new__ test fixtures may not run __init__."""
+        if "_redact_enabled" in self.__dict__:
+            return bool(self._redact_enabled)
+        return redaction_enabled(getattr(self, "_config", None))
+
+    def _redact_text(self, text):
+        if not isinstance(text, str) or not self._is_redaction_enabled():
+            return text
+        redacted, n = redact(text)
+        if n:
+            logger.info(f"redaction masked {n} sensitive span(s) before memory write")
+        return redacted
+
+    def _redact_messages(self, messages):
+        if not self._is_redaction_enabled():
+            return messages
+        redacted, n = redact_messages(messages)
+        if n:
+            logger.info(f"redaction masked {n} sensitive span(s) before memory write")
+        return redacted
+
+    async def _mem0_add(self, add_kwargs: dict) -> dict:
+        """Single MemoryService -> mem0 write gateway (redacts copies when enabled)."""
+        kwargs = dict(add_kwargs)
+        if "messages" in kwargs:
+            kwargs["messages"] = self._redact_messages(kwargs["messages"])
+        if kwargs.get("metadata") is not None:
+            kwargs["metadata"] = self._redact_messages(kwargs["metadata"])
+        return await asyncio.to_thread(self._memory.add, **kwargs)
+
+    async def update_memory(self, memory_id: str, text: str | None = None, metadata: dict | None = None):
+        """Update a memory, redacting replacement text/metadata before storage."""
+        return await asyncio.to_thread(
+            self._memory.update,
+            memory_id=memory_id,
+            text=self._redact_text(text),
+            metadata=self._redact_messages(metadata) if metadata is not None else None,
+        )
+
     def attach_usage(self, usage):
         """Attach the shared token-usage tracker and instrument the mem0 LLM so every
-        mem0-originated chat call (add infer, batch tagging) is budget-gated and recorded."""
+        mem0-originated chat call (add infer, batch tagging) is budget-gated, recorded,
+        and redacted when enabled."""
         self._usage = usage
         if self._memory is not None:
             from .usage import instrument_mem0_llm
 
-            instrument_mem0_llm(self._memory.llm, usage)
+            instrument_mem0_llm(self._memory.llm, usage, redact_enabled=self._is_redaction_enabled())
 
     def _resolve_user_id(self, user_id: str | None) -> tuple[str, str | None]:
         """Normalize user_id, returning (canonical ID, raw ID)
@@ -245,6 +288,11 @@ class MemoryService:
         # Embedder identity guardrail (service layer, all backends unified; vector bucket
         # backend mismatch -> error--writing to wrong space costs index rebuild batch cost;
         # lancedb_s3 has a separate legacy internal meta layer that does not conflict)
+        if self._is_redaction_enabled():
+            from .usage import instrument_mem0_llm
+
+            instrument_mem0_llm(self._memory.llm, None, redact_enabled=True)
+
         await self._sync_embedder_identity(vector_provider, mem0_config)
 
         logger.info("MemoryService initialized")
@@ -644,7 +692,7 @@ class MemoryService:
                 add_kwargs["messages"] = merged_msgs[last_count:]
 
         try:
-            result = await asyncio.to_thread(self._memory.add, **add_kwargs)
+            result = await self._mem0_add(add_kwargs)
         except BudgetExceeded as e:
             logger.warning(f"add_messages infer skipped (budget): {e}")
             return {
@@ -699,7 +747,7 @@ class MemoryService:
                 merged = sorted(set(tags or []) | set(auto))
                 if merged:
                     try:
-                        await asyncio.to_thread(self._memory.update, c["id"], None, {"tags": merged})
+                        await self.update_memory(c["id"], metadata={"tags": merged})
                         c["tags"] = merged
                     except Exception:  # Boundary cases like duplicate already sweep-deleted, skip that entry
                         continue
@@ -872,6 +920,16 @@ class MemoryService:
         try:
             current_scope.set("tags")  # usage attribution (instrumented mem0 LLM reads this)
             vocab = await self._load_tag_vocab()
+            if self._is_redaction_enabled():
+                redacted_texts = []
+                masked = 0
+                for text in texts:
+                    redacted, n = redact(text)
+                    redacted_texts.append(redacted)
+                    masked += n
+                if masked:
+                    logger.info(f"redaction masked {masked} sensitive span(s) before LLM tagging call")
+                texts = redacted_texts
             numbered = "\n".join(f"{i + 1}. {t[:300]}" for i, t in enumerate(texts))
             prompt = (
                 "Extract 1-3 topic tags for each text below (short domain terms, no more than 12 characters each). "
@@ -1295,6 +1353,8 @@ class MemoryService:
         at the same instant have a tiny dual-row window for the fallback path; next
         upsert/delete self-heals).
         """
+        text = self._redact_text(text)
+        metadata = self._redact_messages(metadata or {})
 
         def _upsert():
             from mem0.utils.lemmatization import lemmatize_for_bm25
@@ -1726,7 +1786,7 @@ class MemoryService:
                 # Echo pollution guardrail (infer path measured 26% noise from existing memories being restated)
                 add_kwargs["prompt"] = _DEDUP_GUARD_PROMPT
             try:
-                add_result = await asyncio.to_thread(self._memory.add, **add_kwargs)
+                add_result = await self._mem0_add(add_kwargs)
             except BudgetExceeded as e:
                 # Daily budget: stop ingesting further chunks; manifest below records only the
                 # chunks already written, so a re-import cleanly resumes the remainder.
@@ -1746,7 +1806,7 @@ class MemoryService:
                 merged = sorted(set(doc_tags) | set(auto))
                 if merged:
                     try:
-                        await asyncio.to_thread(self._memory.update, c["id"], None, {"tags": merged})
+                        await self.update_memory(c["id"], metadata={"tags": merged})
                     except Exception:
                         continue
 

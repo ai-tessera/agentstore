@@ -450,7 +450,7 @@ async def update_memory(memory_id: str, req: dict):
     text = req.get("text") or req.get("data")
     metadata = req.get("metadata")
     try:
-        result = await asyncio.to_thread(service._memory.update, memory_id=memory_id, text=text, metadata=metadata)
+        result = await service.update_memory(memory_id=memory_id, text=text, metadata=metadata)
         return JSONResponse({"message": "Memory updated successfully!", "result": result})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

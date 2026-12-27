@@ -44,7 +44,7 @@ from .profile import (
     profile_fingerprint,
     render_profile_text,
 )
-from .redaction import redact
+from .redaction import redact, redact_messages, redaction_enabled
 from .rule import (
     DIRECTIVE_PROMPT,
     DIRECTIVE_PROMPT_VERSION,
@@ -133,9 +133,9 @@ DEFAULTS = {
         "max_memories": 50,  # Per-entity evidence cap (octop-style bound)
         "max_entities_per_round": 10,  # LLM cost brake per consolidation round
     },
-    # LLM egress redaction (typed placeholders, agentstore/redaction.py). DEFAULT OFF:
-    # no new trust boundary when consolidation LLM == agent LLM; enable when the
-    # consolidation LLM is outside the agent's trust domain.
+    # Legacy redaction location (typed placeholders, agentstore/redaction.py). DEFAULT OFF:
+    # top-level redaction.enabled is preferred and also covers memory writes and all LLM
+    # egress; this key remains accepted as a backwards-compatible alias.
     "redaction": {
         "enabled": False,
     },
@@ -190,7 +190,7 @@ class ConsolidationService:
         self._tasks_cfg = cfg["tasks"]
         self._profiles_cfg = cfg["profiles"]
         self._episodes_cfg = cfg["episodes"]
-        self._redact_enabled = cfg["redaction"]["enabled"]
+        self._redact_enabled = redaction_enabled(config)
         self._device_id = device_id or self._load_device_id()
         # Episode counter (rules-gate delta awareness): pending deletions reported by
         # MemoryService hooks accumulate in-process and are folded into our per-device
@@ -304,7 +304,7 @@ class ConsolidationService:
             self._usage.guard()  # raises BudgetExceeded pre-call; propagates to _batch_locked
         if self._redact_enabled:
             # Single chokepoint: all consolidation LLM egress (episodes/rules/directives/
-            # tasks/profiles) passes through here; storage stays verbatim (born-redacted outputs)
+            # tasks/profiles) passes through here.
             prompt, n_masked = redact(prompt)
             if n_masked:
                 logger.info(f"redaction masked {n_masked} sensitive span(s) before LLM call")
@@ -326,6 +326,19 @@ class ConsolidationService:
                 getattr(resp.usage, "completion_tokens", 0) or 0,
             )
         return resp.choices[0].message.content or ""
+
+    async def _write_memory(self, **kwargs):
+        """Write a consolidation card through MemoryService so redaction is applied
+        consistently; fall back to direct mem0 add for lightweight test doubles."""
+        add = getattr(self._service, "_mem0_add", None)
+        if callable(add):
+            return await add(kwargs)
+        if self._redact_enabled and "messages" in kwargs:
+            messages, n_masked = redact_messages(kwargs["messages"])
+            if n_masked:
+                kwargs["messages"] = messages
+                logger.info(f"redaction masked {n_masked} sensitive span(s) before memory write")
+        return await asyncio.to_thread(self._service._memory.add, **kwargs)
 
     # ------------------------------------------------------------------
     # Distributed lock (multi-device global coordination; put_if_absent atomic create + TTL + read-back verify)
@@ -1033,8 +1046,7 @@ class ConsolidationService:
             }
             if ep.get("lesson"):
                 metadata["lesson"] = ep["lesson"]
-            add_result = await asyncio.to_thread(
-                self._service._memory.add,
+            add_result = await self._write_memory(
                 messages=[{"role": "user", "content": compose_memory_text(ep, scene, date)}],
                 user_id=self._uid,
                 infer=False,
@@ -1080,7 +1092,16 @@ class ConsolidationService:
                 merged = sorted(set(c.get("tags") or []) | set(auto))
                 if merged:
                     try:
-                        await asyncio.to_thread(self._service._memory.update, c["id"], None, {"tags": merged})
+                        update = getattr(self._service, "update_memory", None)
+                        if callable(update):
+                            await update(c["id"], metadata={"tags": merged})
+                        else:
+                            meta = {"tags": merged}
+                            if getattr(self, "_redact_enabled", False):
+                                meta, n_masked = redact_messages(meta)
+                                if n_masked:
+                                    logger.info(f"redaction masked {n_masked} sensitive span(s) before memory write")
+                            await asyncio.to_thread(self._service._memory.update, c["id"], None, meta)
                     except Exception:
                         continue  # Boundary cases like card already sweep-deleted, skip that entry
         except Exception as e:
@@ -1219,8 +1240,7 @@ class ConsolidationService:
                             )
                             out["skipped"].append({"fingerprint": fp, "reason": f"donor delete failed: {e}"})
                             continue
-                        add_result = await asyncio.to_thread(
-                            self._service._memory.add,
+                        add_result = await self._write_memory(
                             messages=[{"role": "user", "content": payloads[donors[0]]["text"]}],
                             user_id=self._uid,
                             infer=False,
@@ -1353,8 +1373,7 @@ class ConsolidationService:
             if level:
                 return _register(hit, level)
         try:
-            add_result = await asyncio.to_thread(
-                self._service._memory.add,
+            add_result = await self._write_memory(
                 messages=[{"role": "user", "content": text}],
                 user_id=self._uid,
                 infer=False,
@@ -2141,8 +2160,7 @@ class ConsolidationService:
                         out["failed"] += 1
                         logger.warning(f"profile replace aborted for {key}: old page delete failed: {e}")
                         continue
-                add_result = await asyncio.to_thread(
-                    self._service._memory.add,
+                add_result = await self._write_memory(
                     messages=[{"role": "user", "content": text}],
                     user_id=self._uid,
                     infer=False,

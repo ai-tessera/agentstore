@@ -61,7 +61,7 @@ flowchart LR
 - **自动操作节流**：`~/.mem0/settings.json` 中的 `{"compaction_min_interval_seconds": 1800, "auto_recall_min_interval_seconds": 60}`（默认值；0 表示禁用节流）。compaction 闸门限制压缩前 `session_state` 摘要写入（相同摘要还会去重）以及压缩时召回搜索；自动召回闸门限制普通消息、resume 和 bash 错误召回搜索。显式 `add_memory`/`search_memories` 不受节流影响。
 - **关闭空闲循环**：在 `config.yaml` 中设 `consolidation.auto: false`，然后在你想要跑一轮时手动执行 `agentstore consolidate trigger`。
 - **会话备份节奏**：会话活跃期间，同步会逐消息写入增量；只有在静默 `sync.export_quiet_seconds`（默认 120 秒）之后，才会重写完整的会话记录检查点，最迟在 `sync.export_max_staleness_seconds`（默认 1800 秒）之后。设为 `sync.export_quiet_seconds: 0` 可恢复旧版的每次变更全量导出行为。
-- **在 LLM 提炼前屏蔽凭证**（可选，默认关闭）：`consolidation.redaction.enabled: true` 会把整合 LLM prompt 中的凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）—— 存储仍保持原文。当整合 LLM 在你信任域之外时使用。
+- **在记忆写入与 LLM 出口屏蔽凭证**（可选，默认关闭）：`redaction.enabled: true` 会在写入记忆前以及所有 LLM 调用（mem0 提炼、打标、整合）前，把凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）。原始会话与知识源证据对象仍保持逐字，确保 refs 与回放精确可追溯。旧的 `consolidation.redaction.enabled` 仍然兼容。
 
 ## 3. 安装（5 步，无需 Python）
 

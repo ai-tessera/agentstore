@@ -73,11 +73,13 @@ bumping the distiller's prompt version re-distills everything.
   `sync.export_quiet_seconds` (default 120s) of quiet, or at the latest after
   `sync.export_max_staleness_seconds` (default 1800s). Set
   `sync.export_quiet_seconds: 0` for the legacy every-change full export.
-- **Mask credentials before LLM distillation** (optional, default off):
-  `consolidation.redaction.enabled: true` replaces credentials in consolidation
-  LLM prompts with typed placeholders (private keys, URL credentials, cookies,
-  bearer/JWT, API keys, emails, long numbers, high-entropy IDs) — storage stays
-  verbatim. Use when the consolidation LLM is outside your trust domain.
+- **Mask credentials in memory writes and LLM egress** (optional, default off):
+  `redaction.enabled: true` replaces credentials with typed placeholders
+  (private keys, URL credentials, cookies, bearer/JWT, API keys, emails, long
+  numbers, high-entropy IDs) before memory writes and every LLM call (mem0
+  refinement, tagging, consolidation). Raw session and knowledge-source
+  evidence objects stay verbatim so refs and replay remain exact. The legacy
+  `consolidation.redaction.enabled` key is still accepted.
 
 ## 3. Install (5 steps, zero Python required)
 
