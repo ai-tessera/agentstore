@@ -81,17 +81,25 @@ bumping the distiller's prompt version re-distills everything.
   evidence objects stay verbatim so refs and replay remain exact. The legacy
   `consolidation.redaction.enabled` key is still accepted.
 
-## 3. Install (5 steps, zero Python required)
+## 3. Install (zero Python required)
 
 ```bash
+# Linux x86_64; on macOS use darwin-arm64 in both the URL and archive name
+TAG=$(curl -fsSL --max-time 30 https://api.github.com/repos/ai-tessera/agentstore/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
+wget -c "https://github.com/ai-tessera/agentstore/releases/download/${TAG}/agentstore-${TAG#v}-linux-x86_64.tar.xz"
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64 package
 ./install.sh                     # runtime + CLI + plugin + config template
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
 agentstore embedder prefetch     # fastembed weights only; custom embedder services skip this
 agentstore setup --write --port auto  # merges OpenCode config + installs systemd service
-                                      # codex users instead: agentstore setup --agent codex --write
+                                      # codex users instead: agentstore setup --agent codex --write --port auto
+                                      # OpenCode + Codex: run both setup commands
 agentstore doctor
 ```
+
+Before continuing, replace the placeholder S3 and LLM credentials in `~/.agentstore/config.yaml`.
+You can copy [Appendix A](#appendix-a-complete-configuration-example) as a starting point; see the
+[configuration reference](conf.md) for every supported option and its default.
 
 `agentstore embedder prefetch` is an independent, resumable step instead of an implicit download
 during the first service start. It is a no-op when the configured embedder is a custom service
@@ -106,7 +114,9 @@ Set the same directory as `env.FASTEMBED_CACHE_PATH` in `config.yaml` so the ser
 If the download is not possible now, `agentstore setup --write` will not start the service for a
 `fastembed` embedder; run the prefetch command and re-run setup. This avoids a service crash-loop
 while the model is missing. A custom embedder service (`ollama`, `openai`, etc.) skips this check
-entirely, so setup continues normally without fastembed.
+entirely, so setup continues normally without fastembed. The first download can take several minutes;
+wait for `fastembed model ready: <model>` before continuing. The command also prints the `Cache` and
+`Snapshot` paths so you can verify where the weights were stored.
 
 No bucket yet? You can trial on the local filesystem backend (no bucket credentials — the refinement
 LLM still needs configuration) — see §7 Deployment Topologies (trial mode has data-loss and
@@ -121,6 +131,10 @@ after filling them).
 No supported service manager (containers): use `agentstore start && agentstore doctor` instead.
 Under launchd, manage with `launchctl kickstart -k gui/$(id -u)/com.agentstore.server` (restart) —
 `agentstore stop` refuses with guidance while the service is launchd-managed (KeepAlive would respawn it).
+On Linux the unit is `~/.config/systemd/user/agentstore.service`; manage it with
+`systemctl --user start|stop|restart|status agentstore`, not `agentstore start/stop`. Run
+`loginctl enable-linger $USER` if the service must start at boot without waiting for a login. Setup keeps an
+existing `config.yaml` and creates a timestamped `opencode.json` backup before merging the OpenCode config.
 
 **Port**: `setup --write` chooses a free local port automatically (`--port auto` is explicit;
 `--port <p>` pins one). The actual port is recorded in `~/.agentstore/agentstore.port`; the CLI,
@@ -140,14 +154,21 @@ client restart. If `AGENTSTORE_URL` is exported in your shell, remove it or upda
 change: it has higher priority than the port file and is only meant for raw MCP clients. Also update
 any raw MCP client that embeds `http://127.0.0.1:<port>/mcp/` directly.
 
-Install output:
+Install output (abridged):
 
 ```
-=== AgentStore Install (Portable Runtime) ===
-Runtime  → /home/you/.agentstore/runtime
+=== AgentStore installation (portable runtime) ===
+runtime → /home/you/.agentstore/runtime
 CLI shim → /home/you/.local/bin/agentstore
-Plugin installed → /home/you/.agentstore/plugins/opencode
-=== Install Complete ===
+plugin installed → /home/you/.agentstore/plugins/opencode
+config template → /home/you/.agentstore/config.yaml
+=== installation complete ===
+```
+
+If your shell cannot find `agentstore`, add the CLI shim directory to `PATH`:
+
+```bash
+export PATH="${HOME}/.local/bin:${PATH}"
 ```
 
 `agentstore doctor` when healthy:
@@ -155,10 +176,19 @@ Plugin installed → /home/you/.agentstore/plugins/opencode
 ```
 │ Credential exports (VECTOR_ACCESS_KEY) │ ✅ │ Set                            │
 │ S3 endpoint                            │ ✅ │ http://localhost:9000      │
-│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.3)  │
+│ AgentStore service                     │ ✅ │ http://127.0.0.1:8081 (0.0.3)  │
 │ LLM endpoint                           │ ✅ │ http://your-gateway/v1          │
 │ fastembed dependency                   │ ✅ │ Installed                      │
-│ S3 bucket (your-bucket)                │ ✅ │ Read/write                     │
+│ S3 bucket (your-bucket)                │ ✅ │ Read/write ok                  │
+```
+
+Finish with an end-to-end write/recall smoke test (LLM refinement, embeddings, S3, and vector search):
+
+```bash
+agentstore mem add "I like jackfruit"
+# ✅ Stored 1 memories (id: <uuid>, session: manual-adds-<date>-<device>)
+agentstore mem search "What fruit do I like?" --top-k 2
+# The top hit should say that you like jackfruit.
 ```
 
 macOS "unverified developer": `xattr -dr com.apple.quarantine ~/.agentstore/runtime`.
@@ -544,7 +574,7 @@ path, `--write` also installs the auto-start service (same credential-gated sema
 users need just one command:
 
 ```bash
-agentstore setup --agent codex --write  # codex integration + auto-start service
+agentstore setup --agent codex --write --port auto  # codex integration + auto-start service
 ```
 
 What it writes (all reversed by `agentstore uninstall`; originals backed up under
@@ -562,7 +592,10 @@ What it writes (all reversed by `agentstore uninstall`; originals backed up unde
   precomputed in config.toml) so new codex sessions surface relevant memories from the pool.
 
 `agentstore doctor` validates the whole codex chain (binary, config.toml parse, MCP URL match,
-native memories off, sessions dir, AGENTS.md managed section, hook script + trusted hash).
+native memories off, sessions dir, AGENTS.md managed section, hook script + trusted hash). If an
+OpenCode-only setup leaves Codex warnings such as `config.toml has 9529, actual service at 8081` or
+`session_start hook script: missing`, run `agentstore setup --agent codex --write --port auto` to align
+the MCP port and install the hook. If you do not use Codex, these warnings do not affect OpenCode.
 
 ## 8. Vector Backend & Embedding Model Migration
 
@@ -702,6 +735,7 @@ This is a bill guard for automatic background work, not a hard wall on interacti
 
 - **`embedder configured as fastembed but current installation does not include it`** — pip track: `uv tool install 'agentstore[fastembed]'` (release-package `install.sh` already includes it); portable package: it is bundled; or switch `embedder.provider` to your own embedder service.
 - **`Could not load model` on first fastembed start** — run `agentstore embedder prefetch` (idempotent, ~2.3 GB into `~/.cache/agentstore-fastembed`). For a custom cache, pass `--cache-dir` or set `env.FASTEMBED_CACHE_PATH`. huggingface.co unreachable? set `env.HF_ENDPOINT: https://hf-mirror.com`; the command falls back to ModelScope when needed. Fully offline? pre-copy the cache and use `agentstore embedder prefetch --offline` to verify it.
+- **`HTTP 502: LLM extraction failed: Error code: 400` with ecloud `moma/kimi-k3.1-pro`** — this gateway rejects any explicit `temperature` or `top_p` (even `1`). Set `llm.config.is_reasoning_model: true` so mem0 omits sampling parameters, then run `systemctl --user restart agentstore`.
 - **NoSuchBucket at startup** — Create the bucket first, or check spelling in both `storage.s3.bucket` and `vector_store.lancedb_s3.s3_uri`.
 - **MCP panel shows `ECONNREFUSED`** — MCP URL port drift: `agentstore start` self-heals by rewriting opencode.json; or `agentstore setup --write` and restart opencode.
 - **Switching embedding models / vector backends, or recovering from an interrupted migration** — see §7 "Vector Backend & Embedding Model Migration".
@@ -740,3 +774,75 @@ agentstore kmem status|disable|enable     # zl native memory handover (see Shape
 ```
 
 More: `agentstore <command> --help`.
+
+## Appendix A: Complete Configuration Example
+
+Copy this example to `~/.agentstore/config.yaml`, replace the placeholder credentials, and adjust the
+endpoint, bucket, and models for your environment. If you rename the bucket, update both
+`storage.s3.bucket` and `vector_store.lancedb_s3.s3_uri`. Keep the same `identity.user_id` on every
+device that shares the memory pool. See the [configuration reference](conf.md) for every
+supported option and its default.
+
+```yaml
+identity:
+  user_id: default
+
+sync:
+  enabled: false
+  directory: auto
+  interval_seconds: 30
+  targets:
+    - url: http://127.0.0.1:4096
+      agent: opencode
+
+storage:
+  backend: s3
+  s3:
+    endpoint_url: https://eos-jinan-1.cmecloud.cn   # <= change to your endpoint (use the pool-specific domain, not the aggregate one)
+    bucket: agentstore-work                         # <= change to your bucket name
+    region: jinan1
+    access_key: AAAAKKKKK
+    secret_key: SSSKKKKK
+
+artifacts:
+  max_size_mb: 5120   # per-artifact MiB limit; 5120 MiB = S3 single-PUT hard cap; oversized writes are rejected
+
+vector_store:
+  provider: lancedb_s3
+  lancedb_s3:
+    s3_uri: s3://agentstore-work/vectors/
+
+env:
+  HF_HUB_OFFLINE: "0"                  # set "1" for offline/intranet use with a pre-seeded model cache
+  HF_ENDPOINT: https://hf-mirror.com   # optional mirror; unreachable huggingface.co can fall back to ModelScope
+
+llm:
+  provider: openai
+  config:
+    model: moma/kimi-k3.1-pro
+    openai_base_url: https://ecloud.10086.cn/api/query/aigateway
+    api_key: KKKKKKKKK
+    # ecloud's kimi-k3.1-pro rejects any temperature/top_p (including 1);
+    # reasoning mode makes mem0 omit sampling parameters.
+    is_reasoning_model: true
+    max_tokens: 8192
+
+budget:
+  daily_token_limit: 0                 # 0 = unlimited (default); e.g. 2000000 caps a day at 2M tokens
+  llm_calls_per_minute_limit: 60             # sliding 60s LLM call cap (all AgentStore paths); 0 = unlimited
+  llm_calls_per_session_per_minute_limit: 10 # sliding 60s LLM call cap per memory session; 0 = unlimited
+  daily_s3_ops_limit: 30000            # S3 ops/day across all devices (UTC); 0 = unlimited
+  daily_s3_bytes_limit: 3221225472     # S3 payload bytes/day across all devices (3 GiB); 0 = unlimited
+
+redaction:
+  enabled: false
+
+embedder:
+  provider: fastembed
+  config:
+    model: intfloat/multilingual-e5-large
+```
+
+With this example's `fastembed` embedder, run `agentstore embedder prefetch` before `setup`. Keep
+credentials out of source control. After changing the configuration, restart the service with
+`systemctl --user restart agentstore` (or the equivalent launchd command on macOS).

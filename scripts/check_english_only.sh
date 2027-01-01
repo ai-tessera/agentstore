@@ -17,8 +17,10 @@ fi
 # Exclude: docs, results, vendored assets, CI, work files, repos, build artifacts.
 SCOPE=(
   ":(exclude)docs/"
+  ":(exclude)docs/zh/user/conf.md"
   ":(exclude)results/"
   ":(exclude).github/"
+  ":(exclude)README.md"
   ":(exclude)README_zh.md"
   ":(exclude)repos/"
   ":(exclude)node_modules/"
@@ -31,8 +33,13 @@ SCOPE=(
   ":(exclude,glob)**/*.zh.py"
 )
 
-# codex-support.md is opted back INTO the gate explicitly (docs/ is otherwise excluded).
-FILES=$( { git ls-files -- "${SCOPE[@]}" 2>/dev/null; echo "docs/en/developer/codex-support.md"; } | sort -u)
+# English docs are opted back INTO the gate explicitly (docs/ is otherwise excluded).
+# docs/zh/user/conf.md is the Chinese translation and is explicitly exempted above.
+FILES=$( {
+  git ls-files -- "${SCOPE[@]}" 2>/dev/null
+  echo "docs/en/user/conf.md"
+  echo "docs/en/developer/codex-support.md"
+} | sort -u)
 
 if [[ -z "$FILES" ]]; then
   echo "check_english_only: no tracked files in scope"

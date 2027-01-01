@@ -5,6 +5,7 @@
 ## User
 
 - [User manual](user/manual.md) — install, deployment topologies, usage, FAQ
+- [Configuration reference](user/conf.md) — all `config.yaml` options and defaults
 - [REST API reference](user/api.md) — 36 endpoints, curl examples, pitfalls (`/docs`)
 
 ## Developer

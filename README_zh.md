@@ -14,20 +14,30 @@
 ## 快速开始
 
 ```bash
+# Linux x86_64；macOS 请将 URL 和压缩包名中的平台改为 darwin-arm64
+TAG=$(curl -fsSL --max-time 30 https://api.github.com/repos/ai-tessera/agentstore/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
+wget -c "https://github.com/ai-tessera/agentstore/releases/download/${TAG}/agentstore-${TAG#v}-linux-x86_64.tar.xz"
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64
 ./install.sh                     # zero Python required (bundled runtime)
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
 agentstore embedder prefetch     # fastembed only; skips automatically when cached or using a custom embedder
 agentstore setup --write --port auto  # wires the OpenCode plugin + installs the auto-start service
-                                      # codex users instead: agentstore setup --agent codex --write
+                                      # Codex 用户改用：agentstore setup --agent codex --write --port auto
+                                      # 同时使用 OpenCode + Codex：两条 setup 命令都执行
 agentstore doctor
 ```
+
+继续之前，请替换 `~/.agentstore/config.yaml` 中的 S3 和 LLM 占位凭证。可以从
+[完整配置示例](docs/zh/user/manual.md#附录-a完整配置示例)开始，并在[配置参考](docs/zh/user/conf.md)中查看全部配置项及默认值。
 
 `agentstore embedder prefetch` 会把 fastembed 权重一次性下载（约 2.3 GB）到
 `~/.cache/agentstore-fastembed`；当 `embedder.provider` 为 `ollama`、
 `openai` 或其他外部嵌入服务时无需执行。此时该命令是空操作，`setup`
 会继续正常启动服务。如果你已有 fastembed 缓存，把
 `env.FASTEMBED_CACHE_PATH` 指向它（或传入 `--cache-dir`），命令会直接退出、不再下载。
+
+使用 ecloud 的 `moma/kimi-k3.1-pro` 时，请设置 `llm.config.is_reasoning_model: true`：该网关拒绝任何显式的
+`temperature`/`top_p` 参数，此设置可让 mem0 不发送采样参数。
 
 没有服务管理器（例如容器环境）？用 `agentstore start && agentstore doctor` 代替 `setup --write`。
 

@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**English** | [Chinese](README_zh.md)
+**English** | [简体中文](README_zh.md)
 
 **Memory-as-a-Service for AI agents** — memories, sessions, and artifacts persisted to **your own object storage bucket** (MinIO / EOS / S3-compatible). You own the data; switching machines is a one-command restore.
 
@@ -14,20 +14,31 @@
 ## Quick Start
 
 ```bash
+# Linux x86_64; on macOS use darwin-arm64 in both the URL and archive name
+TAG=$(curl -fsSL --max-time 30 https://api.github.com/repos/ai-tessera/agentstore/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
+wget -c "https://github.com/ai-tessera/agentstore/releases/download/${TAG}/agentstore-${TAG#v}-linux-x86_64.tar.xz"
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64
 ./install.sh                     # zero Python required (bundled runtime)
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
 agentstore embedder prefetch     # fastembed only; skips automatically when cached or using a custom embedder
 agentstore setup --write --port auto  # wires the OpenCode plugin + installs the auto-start service
-                                      # codex users instead: agentstore setup --agent codex --write
+                                      # codex users instead: agentstore setup --agent codex --write --port auto
+                                      # OpenCode + Codex: run both setup commands
 agentstore doctor
 ```
+
+Before continuing, replace the placeholder S3 and LLM credentials in `~/.agentstore/config.yaml`.
+Start from the [complete configuration example](docs/en/user/manual.md#appendix-a-complete-configuration-example)
+and see the [configuration reference](docs/en/user/conf.md) for all supported options and defaults.
 
 `agentstore embedder prefetch` downloads the fastembed weights once (about 2.3 GB) into
 `~/.cache/agentstore-fastembed`; it is not required when `embedder.provider` is `ollama`,
 `openai`, or another external embedding service. In that case the command is a no-op and `setup`
 continues starting the service normally. If you already have a fastembed cache, point
 `env.FASTEMBED_CACHE_PATH` at it (or pass `--cache-dir`) and the command exits without downloading.
+
+For ecloud's `moma/kimi-k3.1-pro`, set `llm.config.is_reasoning_model: true`: the gateway rejects
+any explicit `temperature`/`top_p`, and this setting prevents mem0 from sending sampling parameters.
 
 No service manager (containers)? Use `agentstore start && agentstore doctor` instead of `setup --write`.
 

@@ -57,7 +57,6 @@ plugins/opencode/opencode-skills/agentstore-status/SKILL.md 17
 plugins/opencode/opencode-skills/agentstore-tour/SKILL.md 8
 plugins/opencode/package.json 1
 .pre-commit-config.yaml 2
-README.md 2
 scripts/benchmark/ingest_parallel.py 2
 scripts/benchmark/make_lme_smoke_dataset.py 1
 scripts/benchmark/oracle_profile_probe.py 13

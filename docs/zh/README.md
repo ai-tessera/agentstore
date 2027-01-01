@@ -7,6 +7,7 @@
 ## 用户文档
 
 - [用户手册](user/manual.md) —— 安装、部署拓扑、使用、FAQ
+- [配置参考](user/conf.md) —— 全部 `config.yaml` 配置项及默认值
 - [REST API 参考](user/api.md) —— 36 个端点、curl 示例、常见坑（`/docs`）
 
 ## 开发者文档

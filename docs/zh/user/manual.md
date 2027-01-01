@@ -63,17 +63,24 @@ flowchart LR
 - **会话备份节奏**：会话活跃期间，同步会逐消息写入增量；只有在静默 `sync.export_quiet_seconds`（默认 120 秒）之后，才会重写完整的会话记录检查点，最迟在 `sync.export_max_staleness_seconds`（默认 1800 秒）之后。设为 `sync.export_quiet_seconds: 0` 可恢复旧版的每次变更全量导出行为。
 - **在记忆写入与 LLM 出口屏蔽凭证**（可选，默认关闭）：`redaction.enabled: true` 会在写入记忆前以及所有 LLM 调用（mem0 提炼、打标、整合）前，把凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）。原始会话与知识源证据对象仍保持逐字，确保 refs 与回放精确可追溯。旧的 `consolidation.redaction.enabled` 仍然兼容。
 
-## 3. 安装（5 步，无需 Python）
+## 3. 安装（无需 Python）
 
 ```bash
+# Linux x86_64；macOS 请将 URL 和压缩包名中的平台改为 darwin-arm64
+TAG=$(curl -fsSL --max-time 30 https://api.github.com/repos/ai-tessera/agentstore/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
+wget -c "https://github.com/ai-tessera/agentstore/releases/download/${TAG}/agentstore-${TAG#v}-linux-x86_64.tar.xz"
 tar -xf agentstore-*-linux-x86_64.tar.xz && cd agentstore-*    # macOS: darwin-arm64 package
 ./install.sh                     # runtime + CLI + plugin + config template
 vi ~/.agentstore/config.yaml     # storage.s3: bucket endpoint/AK/SK; llm.config: gateway URL + key
 agentstore embedder prefetch     # fastembed weights only; custom embedder services skip this
 agentstore setup --write --port auto  # merges OpenCode config + installs systemd service
-                                      # codex users instead: agentstore setup --agent codex --write
+                                      # Codex 用户改用：agentstore setup --agent codex --write --port auto
+                                      # 同时使用 OpenCode + Codex：两条 setup 命令都执行
 agentstore doctor
 ```
+
+继续之前，请替换 `~/.agentstore/config.yaml` 中的 S3 和 LLM 占位凭证。可以直接复制
+[附录 A](#附录-a完整配置示例)作为起点；全部配置项及默认值见[配置参考](conf.md)。
 
 `agentstore embedder prefetch` 是一个独立、可续传的步骤，取代了首次服务启动时的隐式下载。当配置的 embedder 是自定义服务（`ollama`、`openai` 等）时，它是空操作；当已经存在完整的 fastembed 缓存时，它会跳过下载。要复用已有缓存：
 
@@ -81,11 +88,15 @@ agentstore doctor
 agentstore embedder prefetch --cache-dir /data/fastembed-cache --check
 ```
 
-在 `config.yaml` 中将同一目录设为 `env.FASTEMBED_CACHE_PATH`，让服务使用它。如果当前无法下载，对于 `fastembed` embedder，`agentstore setup --write` 将不会启动服务；请先运行 prefetch 命令再重新执行 setup。这样可以避免模型缺失时服务陷入崩溃循环。自定义 embedder 服务（`ollama`、`openai` 等）完全跳过此检查，因此没有 fastembed 时 setup 也能正常继续。
+在 `config.yaml` 中将同一目录设为 `env.FASTEMBED_CACHE_PATH`，让服务使用它。如果当前无法下载，对于 `fastembed` embedder，`agentstore setup --write` 将不会启动服务；请先运行 prefetch 命令再重新执行 setup。这样可以避免模型缺失时服务陷入崩溃循环。自定义 embedder 服务（`ollama`、`openai` 等）完全跳过此检查，因此没有 fastembed 时 setup 也能正常继续。首次下载可能需要几分钟，请等到出现
+`fastembed model ready: <model>` 再继续。命令还会打印 `Cache` 和 `Snapshot` 路径，方便确认权重保存位置。
 
 还没有 bucket？你可以在本地文件系统后端上试用（无需 bucket 凭证 —— 提炼 LLM 仍需配置）—— 参见 §7 部署拓扑（试用模式有数据丢失和无迁移的注意事项；生产环境 = S3）。
 
 `setup --write` 会在受支持的主机上自动安装开机自启服务（Linux：systemd 用户单元；macOS：launchd LaunchAgent `~/Library/LaunchAgents/com.agentstore.server.plist`）：凭证已填写时服务立即启动；config.yaml 中仍是占位符时则仅启用（Linux：下次开机启动 —— 填写后运行 `systemctl --user start agentstore`；macOS：下次登录时加载 —— 填写后运行 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agentstore.server.plist`）。没有受支持的服务管理器（容器环境）：改用 `agentstore start && agentstore doctor`。在 launchd 下，用 `launchctl kickstart -k gui/$(id -u)/com.agentstore.server` 管理（重启）—— 当服务由 launchd 管理时，`agentstore stop` 会拒绝并给出指引（KeepAlive 会把它重新拉起）。
+Linux 的用户单元位于 `~/.config/systemd/user/agentstore.service`；安装后请用
+`systemctl --user start|stop|restart|status agentstore` 管理，不要用 `agentstore start/stop`。如果希望开机后无需登录就启动服务，请执行
+`loginctl enable-linger $USER`。setup 会保留已有的 `config.yaml`，并在合并 OpenCode 配置前创建带时间戳的 `opencode.json` 备份。
 
 **端口**：`setup --write` 会自动选择一个空闲的本地端口（`--port auto` 为显式写法；`--port <p>` 固定为指定端口）。实际使用的端口记录在 `~/.agentstore/agentstore.port` 中；CLI、插件和 doctor 都从那里读取。若之后需要改动，请按以下顺序保持配置同步：
 
@@ -99,14 +110,21 @@ curl -fsS "http://127.0.0.1:$(cat ~/.agentstore/agentstore.port)/health"
 
 `agentstore service install --port <p>` 仍是一个底层选项，但它不能替代客户端重启。如果你的 shell 中导出了 `AGENTSTORE_URL`，请移除它或在改端口后更新它：它的优先级高于端口文件，只应用于原生 MCP 客户端。同时也要更新任何直接内嵌 `http://127.0.0.1:<port>/mcp/` 的原生 MCP 客户端。
 
-安装输出：
+安装输出（节选）：
 
 ```
-=== AgentStore Install (Portable Runtime) ===
-Runtime  → /home/you/.agentstore/runtime
+=== AgentStore installation (portable runtime) ===
+runtime → /home/you/.agentstore/runtime
 CLI shim → /home/you/.local/bin/agentstore
-Plugin installed → /home/you/.agentstore/plugins/opencode
-=== Install Complete ===
+plugin installed → /home/you/.agentstore/plugins/opencode
+config template → /home/you/.agentstore/config.yaml
+=== installation complete ===
+```
+
+如果 shell 找不到 `agentstore`，请把 CLI shim 目录加入 `PATH`：
+
+```bash
+export PATH="${HOME}/.local/bin:${PATH}"
 ```
 
 `agentstore doctor` 健康时：
@@ -114,10 +132,19 @@ Plugin installed → /home/you/.agentstore/plugins/opencode
 ```
 │ Credential exports (VECTOR_ACCESS_KEY) │ ✅ │ Set                            │
 │ S3 endpoint                            │ ✅ │ http://localhost:9000      │
-│ AgentStore service                     │ ✅ │ http://127.0.0.1:8080 (0.0.3)  │
+│ AgentStore service                     │ ✅ │ http://127.0.0.1:8081 (0.0.3)  │
 │ LLM endpoint                           │ ✅ │ http://your-gateway/v1          │
 │ fastembed dependency                   │ ✅ │ Installed                      │
-│ S3 bucket (your-bucket)                │ ✅ │ Read/write                     │
+│ S3 bucket (your-bucket)                │ ✅ │ Read/write ok                  │
+```
+
+最后做一次端到端写入/检索验收，覆盖 LLM 提炼、向量嵌入、S3 和向量检索：
+
+```bash
+agentstore mem add "我喜欢吃菠萝蜜"
+# ✅ Stored 1 memories (id: <uuid>, session: manual-adds-<date>-<device>)
+agentstore mem search "我喜欢吃什么水果" --top-k 2
+# 第一条结果应为“用户喜欢吃菠萝蜜”。
 ```
 
 macOS “未验证开发者”：`xattr -dr com.apple.quarantine ~/.agentstore/runtime`。
@@ -398,7 +425,7 @@ agentstore setup --agent zl --write   # or --agent all for both
 **codex** 通过自己的 setup 路径加入同一个共享池（按用户键控的记忆、按项目解析的 `app_id`）—— `--agent all` 只涵盖 opencode+zl；codex 始终需要显式指定。与 opencode 路径类似，`--write` 也会安装开机自启服务（相同的凭证门槛语义），因此 codex 用户只需一条命令：
 
 ```bash
-agentstore setup --agent codex --write  # codex integration + auto-start service
+agentstore setup --agent codex --write --port auto  # codex integration + auto-start service
 ```
 
 它写入的内容（全部可通过 `agentstore uninstall` 还原；原始文件备份在 `~/.agentstore/backups/` 下）：
@@ -408,7 +435,9 @@ agentstore setup --agent codex --write  # codex integration + auto-start service
 - `~/.codex/AGENTS.md`：一段位于 `<!-- agentstore:begin -->` / `<!-- agentstore:end -->` 标记之间的受管理的记忆使用说明 —— 只有该块会被重写，标记之外你自己的指令不会被触碰；
 - 一个 session_start 钩子（`~/.agentstore/codex-session-start-hook.sh`，并在 config.toml 中预计算了 `trusted_hash`），让新的 codex 会话能从记忆池中浮现相关记忆。
 
-`agentstore doctor` 会校验整条 codex 链路（二进制、config.toml 解析、MCP URL 匹配、原生记忆关闭、sessions 目录、AGENTS.md 受管理区块、钩子脚本 + trusted hash）。
+`agentstore doctor` 会校验整条 codex 链路（二进制、config.toml 解析、MCP URL 匹配、原生记忆关闭、sessions 目录、AGENTS.md 受管理区块、钩子脚本 + trusted hash）。如果只配置了 OpenCode，但 doctor 报出
+`config.toml has 9529, actual service at 8081` 或 `session_start hook script: missing` 等 Codex 警告，请运行
+`agentstore setup --agent codex --write --port auto`，对齐 MCP 端口并安装钩子。如果你不使用 Codex，这些警告不影响 OpenCode。
 
 ## 8. 向量后端与嵌入模型迁移
 
@@ -542,6 +571,7 @@ budget:
 
 - **`embedder configured as fastembed but current installation does not include it`** —— pip 路径：`uv tool install 'agentstore[fastembed]'`（发布包的 `install.sh` 已包含它）；便携包：已内置；或将 `embedder.provider` 切换到你自己已有的 embedder 服务。
 - **首次以 fastembed 启动时报 `Could not load model`** —— 运行 `agentstore embedder prefetch`（幂等，约 2.3 GB 下载到 `~/.cache/agentstore-fastembed`）。要使用自定义缓存，传入 `--cache-dir` 或设置 `env.FASTEMBED_CACHE_PATH`。huggingface.co 不可达？设置 `env.HF_ENDPOINT: https://hf-mirror.com`；该命令在需要时会回退到 ModelScope。完全离线？预先拷贝缓存，并用 `agentstore embedder prefetch --offline` 校验它。
+- **ecloud `moma/kimi-k3.1-pro` 报 `HTTP 502: LLM extraction failed: Error code: 400`** —— 该网关拒绝任何显式的 `temperature` 或 `top_p`（即使值为 `1`）。请设置 `llm.config.is_reasoning_model: true`，让 mem0 不发送采样参数，然后执行 `systemctl --user restart agentstore`。
 - **启动时报 `NoSuchBucket`** —— 先创建 bucket，或检查 `storage.s3.bucket` 和 `vector_store.lancedb_s3.s3_uri` 两处的拼写。
 - **MCP 面板显示 `ECONNREFUSED`** —— MCP URL 端口漂移：`agentstore start` 会通过重写 opencode.json 自愈；或运行 `agentstore setup --write` 并重启 opencode。
 - **切换嵌入模型 / 向量后端，或从中断的迁移中恢复** —— 参见 §7 “向量后端与嵌入模型迁移”。
@@ -580,3 +610,72 @@ agentstore kmem status|disable|enable     # zl native memory handover (see Shape
 ```
 
 更多：`agentstore <command> --help`。
+
+## 附录 A：完整配置示例
+
+将以下示例复制到 `~/.agentstore/config.yaml`，替换占位凭证，并按实际环境调整 endpoint、bucket
+和模型。如果修改 bucket 名称，必须同时修改 `storage.s3.bucket` 和
+`vector_store.lancedb_s3.s3_uri`。共享同一记忆池的所有设备必须保持相同的 `identity.user_id`。
+所有支持的配置项及默认值见[配置参考](conf.md)。
+
+```yaml
+identity:
+  user_id: default
+
+sync:
+  enabled: false
+  directory: auto
+  interval_seconds: 30
+  targets:
+    - url: http://127.0.0.1:4096
+      agent: opencode
+
+storage:
+  backend: s3
+  s3:
+    endpoint_url: https://eos-jinan-1.cmecloud.cn   # <= 修改为你的 endpoint（使用资源池专属域名，不要用聚合域名）
+    bucket: agentstore-work                          # <= 修改为你的 bucket 名称
+    region: jinan1
+    access_key: AAAAKKKKK
+    secret_key: SSSKKKKK
+
+artifacts:
+  max_size_mb: 5120   # 单个 artifact 的 MiB 上限；5120 MiB = S3 单次 PUT 硬上限；超限写入会被拒绝
+
+vector_store:
+  provider: lancedb_s3
+  lancedb_s3:
+    s3_uri: s3://agentstore-work/vectors/
+
+env:
+  HF_HUB_OFFLINE: "0"                   # 离线/内网设为 "1"，并预先准备完整模型缓存
+  HF_ENDPOINT: https://hf-mirror.com  # 可选 HF 镜像；huggingface.co 不可达时可自动回退到 ModelScope
+
+llm:
+  provider: openai
+  config:
+    model: moma/kimi-k3.1-pro
+    openai_base_url: https://ecloud.10086.cn/api/query/aigateway
+    api_key: KKKKKKKKK
+    is_reasoning_model: true          # ecloud 的 kimi-k3.1-pro 拒绝任何 temperature/top_p（含 1），reasoning 模式让 mem0 不发送采样参数
+    max_tokens: 8192
+
+budget:
+  daily_token_limit: 0   # 0 = 不限（默认）；例如 2000000 表示每日最多 2M tokens
+  llm_calls_per_minute_limit: 60             # 所有 AgentStore 路径的滑动 60 秒 LLM 调用上限；0 = 不限
+  llm_calls_per_session_per_minute_limit: 10 # 每个 memory session 的滑动 60 秒 LLM 调用上限；0 = 不限
+  daily_s3_ops_limit: 30000          # 所有设备每日 S3 操作数（UTC）；0 = 不限
+  daily_s3_bytes_limit: 3221225472   # 所有设备每日 S3 载荷字节数（3 GiB）；0 = 不限
+
+redaction:
+  enabled: false
+
+embedder:
+  provider: fastembed
+  config:
+    model: intfloat/multilingual-e5-large
+```
+
+使用此示例中的 `fastembed` embedder 时，请先运行 `agentstore embedder prefetch`，再执行 `setup`。
+不要把真实凭证提交到源码控制。修改配置后，使用 `systemctl --user restart agentstore` 重启服务
+（macOS 使用对应的 launchd 命令）。
