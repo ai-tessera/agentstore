@@ -633,14 +633,14 @@ sync:
 storage:
   backend: s3
   s3:
-    endpoint_url: https://eos-jinan-1.cmecloud.cn   # <= 修改为你的 endpoint（使用资源池专属域名，不要用聚合域名）
-    bucket: agentstore-work                          # <= 修改为你的 bucket 名称
+    endpoint_url: https://eos-jinan-1.cmecloud.cn # <= 修改为你的 endpoint（使用资源池专属域名，不要用聚合域名）
+    bucket: agentstore-work # <= 修改为你的 bucket 名称
     region: jinan1
     access_key: AAAAKKKKK
     secret_key: SSSKKKKK
 
 artifacts:
-  max_size_mb: 5120   # 单个 artifact 的 MiB 上限；5120 MiB = S3 单次 PUT 硬上限；超限写入会被拒绝
+  max_size_mb: 5120 # 单个 artifact 的 MiB 上限；5120 MiB = S3 单次 PUT 硬上限；超限写入会被拒绝
 
 vector_store:
   provider: lancedb_s3
@@ -648,8 +648,8 @@ vector_store:
     s3_uri: s3://agentstore-work/vectors/
 
 env:
-  HF_HUB_OFFLINE: "0"                   # 离线/内网设为 "1"，并预先准备完整模型缓存
-  HF_ENDPOINT: https://hf-mirror.com  # 可选 HF 镜像；huggingface.co 不可达时可自动回退到 ModelScope
+  HF_HUB_OFFLINE: "0" # 离线/内网设为 "1"，并预先准备完整模型缓存
+  HF_ENDPOINT: https://hf-mirror.com # 可选 HF 镜像；huggingface.co 不可达时可自动回退到 ModelScope
 
 llm:
   provider: openai
@@ -657,15 +657,15 @@ llm:
     model: moma/kimi-k3.1-pro
     openai_base_url: https://ecloud.10086.cn/api/query/aigateway
     api_key: KKKKKKKKK
-    is_reasoning_model: true          # ecloud 的 kimi-k3.1-pro 拒绝任何 temperature/top_p（含 1），reasoning 模式让 mem0 不发送采样参数
+    is_reasoning_model: true # ecloud 的 kimi-k3.1-pro 拒绝任何 temperature/top_p（含 1），reasoning 模式让 mem0 不发送采样参数
     max_tokens: 8192
 
 budget:
-  daily_token_limit: 0   # 0 = 不限（默认）；例如 2000000 表示每日最多 2M tokens
-  llm_calls_per_minute_limit: 60             # 所有 AgentStore 路径的滑动 60 秒 LLM 调用上限；0 = 不限
+  daily_token_limit: 0 # 0 = 不限（默认）；例如 2000000 表示每日最多 2M tokens
+  llm_calls_per_minute_limit: 60 # 所有 AgentStore 路径的滑动 60 秒 LLM 调用上限；0 = 不限
   llm_calls_per_session_per_minute_limit: 10 # 每个 memory session 的滑动 60 秒 LLM 调用上限；0 = 不限
-  daily_s3_ops_limit: 30000          # 所有设备每日 S3 操作数（UTC）；0 = 不限
-  daily_s3_bytes_limit: 3221225472   # 所有设备每日 S3 载荷字节数（3 GiB）；0 = 不限
+  daily_s3_ops_limit: 30000 # 所有设备每日 S3 操作数（UTC）；0 = 不限
+  daily_s3_bytes_limit: 3221225472 # 所有设备每日 S3 载荷字节数（3 GiB）；0 = 不限
 
 redaction:
   enabled: false

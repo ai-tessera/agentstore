@@ -10,7 +10,7 @@ Prerequisites on your PATH: [uv](https://docs.astral.sh/uv/) (Python >=3.11 is a
 uv venv && source .venv/bin/activate
 uv pip install -e '.[fastembed]' pytest pytest-asyncio ruff pre-commit
 cd plugins/opencode && bun install && cd ../..
-make setup  # install git hooks: pre-commit (lint) / commit-msg (format) / pre-push (tests)
+make setup  # install git hooks: pre-commit (lint) / commit-msg (format) / pre-push (markdown + tests)
 ```
 
 ## The Two Rules (enforced, not optional)
@@ -19,7 +19,7 @@ make setup  # install git hooks: pre-commit (lint) / commit-msg (format) / pre-p
 2. **Lint is green before tests**: `make lint` (ruff / tsc / prettier(TS+MD) / shellcheck / version check / english-only)
 
 - **`make check`** runs both (lint → test), matching the CI order. Run it before every commit.
-- **Pre-commit hooks enforce this automatically**: three layers installed by the setup above — `pre-commit` (lint on every `git commit`), `commit-msg` (commit format), `pre-push` (tests before `git push`).
+- **Pre-commit hooks enforce this automatically**: three layers installed by the setup above — `pre-commit` (lint on every `git commit`), `commit-msg` (commit format), `pre-push` (markdown format check and tests before `git push`).
 
 CI runs the same gates (`lint → test-python + test-ts → gate`); the `gate` check is required for merge.
 

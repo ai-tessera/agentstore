@@ -798,14 +798,14 @@ sync:
 storage:
   backend: s3
   s3:
-    endpoint_url: https://eos-jinan-1.cmecloud.cn   # <= change to your endpoint (use the pool-specific domain, not the aggregate one)
-    bucket: agentstore-work                         # <= change to your bucket name
+    endpoint_url: https://eos-jinan-1.cmecloud.cn # <= change to your endpoint (use the pool-specific domain, not the aggregate one)
+    bucket: agentstore-work # <= change to your bucket name
     region: jinan1
     access_key: AAAAKKKKK
     secret_key: SSSKKKKK
 
 artifacts:
-  max_size_mb: 5120   # per-artifact MiB limit; 5120 MiB = S3 single-PUT hard cap; oversized writes are rejected
+  max_size_mb: 5120 # per-artifact MiB limit; 5120 MiB = S3 single-PUT hard cap; oversized writes are rejected
 
 vector_store:
   provider: lancedb_s3
@@ -813,8 +813,8 @@ vector_store:
     s3_uri: s3://agentstore-work/vectors/
 
 env:
-  HF_HUB_OFFLINE: "0"                  # set "1" for offline/intranet use with a pre-seeded model cache
-  HF_ENDPOINT: https://hf-mirror.com   # optional mirror; unreachable huggingface.co can fall back to ModelScope
+  HF_HUB_OFFLINE: "0" # set "1" for offline/intranet use with a pre-seeded model cache
+  HF_ENDPOINT: https://hf-mirror.com # optional mirror; unreachable huggingface.co can fall back to ModelScope
 
 llm:
   provider: openai
@@ -828,11 +828,11 @@ llm:
     max_tokens: 8192
 
 budget:
-  daily_token_limit: 0                 # 0 = unlimited (default); e.g. 2000000 caps a day at 2M tokens
-  llm_calls_per_minute_limit: 60             # sliding 60s LLM call cap (all AgentStore paths); 0 = unlimited
+  daily_token_limit: 0 # 0 = unlimited (default); e.g. 2000000 caps a day at 2M tokens
+  llm_calls_per_minute_limit: 60 # sliding 60s LLM call cap (all AgentStore paths); 0 = unlimited
   llm_calls_per_session_per_minute_limit: 10 # sliding 60s LLM call cap per memory session; 0 = unlimited
-  daily_s3_ops_limit: 30000            # S3 ops/day across all devices (UTC); 0 = unlimited
-  daily_s3_bytes_limit: 3221225472     # S3 payload bytes/day across all devices (3 GiB); 0 = unlimited
+  daily_s3_ops_limit: 30000 # S3 ops/day across all devices (UTC); 0 = unlimited
+  daily_s3_bytes_limit: 3221225472 # S3 payload bytes/day across all devices (3 GiB); 0 = unlimited
 
 redaction:
   enabled: false

@@ -4,7 +4,7 @@
 
 SHELLCHECK := $(shell command -v shellcheck 2>/dev/null || echo $(HOME)/.local/bin/shellcheck)
 
-# One-time contributor bootstrap: install git hooks (pre-commit lint / commit-msg format / pre-push tests)
+# One-time contributor bootstrap: install git hooks (pre-commit lint / commit-msg format / pre-push markdown + tests)
 # so the same gates as CI fire locally on every commit/push
 setup:
 	.venv/bin/pre-commit install
