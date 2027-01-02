@@ -62,27 +62,28 @@
 
 **产物 / 知识 / 备份 / 治理**
 
-| 方法与路径                                     | 用途                                                                                                                                                    |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /artifacts`                              | 保存产物（`content` 文本 **或** `content_base64` 二进制；用于 LLM/MCP 工具兼容）                                                                        |
-| `POST /artifacts/upload`                       | Multipart 上传（原始字节 → S3，无 base64 膨胀；`file` + `session_id` 必填）                                                                             |
-| `GET /artifacts/{id}`                          | 获取产物元数据（O(1) 索引指针解析）                                                                                                                     |
-| `GET /artifacts/{id}/content`                  | 获取原始字节（Content-Type 由扩展名决定；返回 text/* image/* application/* 等）                                                                         |
-| `DELETE /artifacts/{id}`                       | 删除产物 + _index 指针（显式操作；不会从 delete_session 级联）                                                                                          |
-| `GET /artifacts?user_id=[&session_id=]`        | 列出产物                                                                                                                                                |
-| `POST /knowledge/docs`                         | 导入知识文档（见 §4.4）                                                                                                                                 |
-| `GET /knowledge/docs?user_id=`                 | 列出已导入文档                                                                                                                                          |
-| `GET /knowledge/docs/content?source=&user_id=` | 获取文档原文（pdf → 提取出的文本）                                                                                                                      |
-| `POST /backups`                                | 触发一轮备份轮询（`agentstore backup` 会调用此端点）                                                                                                    |
-| `GET /backups`                                 | 列出已备份到 S3 的会话                                                                                                                                  |
-| `GET /backups/{sid}`                           | 下载会话 `export.json`（兼容 opencode-import；包含 `project_id`）                                                                                       |
-| `POST /sessions/restore`                       | 恢复会话（projectID 匹配 + 路径重映射 + 消息数保护）                                                                                                    |
-| `POST /consolidate/trigger`                    | 异步触发一轮整合（立即返回 `started`；运行中重复触发返回 `started=false` + 当前进度）                                                                   |
-| `GET /consolidate/status`                      | 待处理/已整合/失败计数、下次运行预估、实时轮次进度（`running`）、最近触发来源（`last_trigger`）                                                         |
-| `POST /consolidate/retry`                      | 重置永久失败的会话以便重新拾取（body：`session_ids` 可选列表，`immediate` 会同时异步触发一轮 —— 响应 `triggered`；轮询 `/consolidate/status` 查看进度） |
-| `POST /consolidate/gc`                         | 垃圾回收状态僵尸条目（被取代的规则 / 悬空的 `rule_id` 404 / 孤儿任务卡）；body：`dry_run`（默认 `true` —— 仅报告，传 `false` 才持久化）                 |
-| `GET /tasks/active[?scene=<project-path>]`     | 进行中的任务卡（插件按 cwd 注入）                                                                                                                       |
-| `GET /usage[?days=7]`                          | Token 用量与预算状态（F14）：按 scope 统计今日的 prompt/completion/total、`limit` + `exceeded`、每日历史（UTC，所有设备汇总）                           |
+| 方法与路径                                                 | 用途                                                                                                                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /artifacts`                                          | 保存产物（`content` 文本 **或** `content_base64` 二进制；可选 `filename`/`description`/`tags`；用于 LLM/MCP 工具兼容）                                  |
+| `POST /artifacts/upload`                                   | Multipart 上传（原始字节 → S3，无 base64 膨胀；`file` + `session_id` 必填；保存原始文件名；可选 `tags`）                                                |
+| `GET /artifacts/{id}`                                      | 获取产物元数据 + 内容（O(1) 索引指针解析）                                                                                                              |
+| `PATCH /artifacts/{id}`                                    | 仅更新元数据（`filename`/`description`/`tags`；未传字段不变；内容不可修改）                                                                             |
+| `GET /artifacts/{id}/content`                              | 获取原始字节（Content-Type 由扩展名决定；返回 text/* image/* application/* 等）                                                                         |
+| `DELETE /artifacts/{id}`                                   | 删除产物 + _index 指针（显式操作；不会从 delete_session 级联）                                                                                          |
+| `GET /artifacts?user_id=[&session_id=][&page=&page_size=]` | 仅列出产物元数据；传 `page_size` 启用分页（`page` 默认 1）                                                                                              |
+| `POST /knowledge/docs`                                     | 导入知识文档（见 §4.4）                                                                                                                                 |
+| `GET /knowledge/docs?user_id=`                             | 列出已导入文档                                                                                                                                          |
+| `GET /knowledge/docs/content?source=&user_id=`             | 获取文档原文（pdf → 提取出的文本）                                                                                                                      |
+| `POST /backups`                                            | 触发一轮备份轮询（`agentstore backup` 会调用此端点）                                                                                                    |
+| `GET /backups`                                             | 列出已备份到 S3 的会话                                                                                                                                  |
+| `GET /backups/{sid}`                                       | 下载会话 `export.json`（兼容 opencode-import；包含 `project_id`）                                                                                       |
+| `POST /sessions/restore`                                   | 恢复会话（projectID 匹配 + 路径重映射 + 消息数保护）                                                                                                    |
+| `POST /consolidate/trigger`                                | 异步触发一轮整合（立即返回 `started`；运行中重复触发返回 `started=false` + 当前进度）                                                                   |
+| `GET /consolidate/status`                                  | 待处理/已整合/失败计数、下次运行预估、实时轮次进度（`running`）、最近触发来源（`last_trigger`）                                                         |
+| `POST /consolidate/retry`                                  | 重置永久失败的会话以便重新拾取（body：`session_ids` 可选列表，`immediate` 会同时异步触发一轮 —— 响应 `triggered`；轮询 `/consolidate/status` 查看进度） |
+| `POST /consolidate/gc`                                     | 垃圾回收状态僵尸条目（被取代的规则 / 悬空的 `rule_id` 404 / 孤儿任务卡）；body：`dry_run`（默认 `true` —— 仅报告，传 `false` 才持久化）                 |
+| `GET /tasks/active[?scene=<project-path>]`                 | 进行中的任务卡（插件按 cwd 注入）                                                                                                                       |
+| `GET /usage[?days=7]`                                      | Token 用量与预算状态（F14）：按 scope 统计今日的 prompt/completion/total、`limit` + `exceeded`、每日历史（UTC，所有设备汇总）                           |
 
 ## 4. 核心端点详解
 

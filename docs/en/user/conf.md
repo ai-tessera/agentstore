@@ -49,6 +49,7 @@ Undefined environment variables are not replaced with empty strings; the origina
 | `sync`          | No                | OpenCode, zl, and Codex session backups                                   |
 | `storage`       | Yes in production | Object storage for raw sessions, knowledge evidence, artifacts, and state |
 | `artifacts`     | No                | Maximum size of an individual artifact                                    |
+| `plugins`       | No                | OpenCode/zl plugin runtime settings (read by plugins only)                |
 | `vector_store`  | Yes               | Vector index backend                                                      |
 | `env`           | No                | Inject process environment variables                                      |
 | `llm`           | Yes               | mem0 memory extraction model                                              |
@@ -393,7 +394,42 @@ Built-in rules cover private keys, URL credentials, cookies, bearer/JWT tokens, 
 
 The generation switch is `consolidation.profiles.enabled`, while the retrieval injection switch is `memory.include_profiles`; neither can replace the other.
 
-## 14. Compatibility Keys and Internally Generated Fields
+## 14. `plugins`
+
+`plugins.agentstore` is the unified runtime configuration for the OpenCode/zl plugins. The plugins read it directly; the API service does not consume it. Write it to `~/.agentstore/config.yaml`. If the YAML file is missing or invalid, it is treated as empty and the legacy `~/.mem0/settings.json` still provides per-key fallback.
+
+```yaml
+plugins:
+  agentstore:
+    capture_every: 10
+    global_search: true
+    default_scope: project
+    artifact_capture: true
+    artifact_ignore_paths:
+      - /tmp/opencode
+    opencode: # OpenCode-only overrides
+      artifact_capture: false
+    zl: # zl-only overrides
+      capture_every: 5
+```
+
+| Key                                                   | Type    | Default                                                                | Description                                                                                                                                     |
+| ----------------------------------------------------- | ------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.agentstore.capture_every`                    | int     | `10`                                                                   | Number of buffered user messages per automatic extraction batch.                                                                                |
+| `plugins.agentstore.global_search`                    | bool    | `true`                                                                 | Whether automatic recall spans all projects for the current user; `false` limits it to the current project.                                     |
+| `plugins.agentstore.default_scope`                    | string  | `project`                                                              | Scope used when a tool omits `scope`: `project`, `session`, or `global`.                                                                        |
+| `plugins.agentstore.compaction_min_interval_seconds`  | int     | `1800`                                                                 | Minimum interval between automatic compaction summary writes/recalls in one session; `0` disables the throttle.                                 |
+| `plugins.agentstore.auto_recall_min_interval_seconds` | int     | `60`                                                                   | Minimum interval between automatic prompt/resume/error recall searches in one session; `0` disables the throttle.                               |
+| `plugins.agentstore.artifact_capture`                 | bool    | `true`                                                                 | Whether to auto-archive out-of-project documents/images; the explicit `save_artifact` tool is unaffected.                                       |
+| `plugins.agentstore.artifact_ignore_paths`            | list    | `[]`                                                                   | Paths skipped by auto-capture; supports `~`, resolves relative paths against the launch/session directory, and matches by path-boundary prefix. |
+| `plugins.agentstore.artifact_extensions`              | list    | `[md, markdown, pdf, pptx, docx, html, htm, png, jpg, jpeg, txt, svg]` | Overrides the auto-capture extension allowlist; leading dots are stripped, values lowercased and deduplicated.                                  |
+| `plugins.agentstore.opencode` / `.zl`                 | mapping | empty                                                                  | Per-host overrides for scalar keys above; nested objects are not treated as setting values.                                                     |
+
+Merge precedence, lowest to highest: legacy `~/.mem0/settings.json` per-key fallback < shared `plugins.agentstore` < host override `plugins.agentstore.opencode`/`.zl`. Plugin options (`artifactCapture`, `artifactIgnorePaths`, `artifactExtensions`) apply only to artifact settings: `artifactCapture: false` or `artifact_capture: false` disables capture; `artifactExtensions` overrides `artifact_extensions`; `artifactIgnorePaths` is unioned with `artifact_ignore_paths`. `capture_every`, `default_scope`, and throttle values are read fresh on each operation; `global_search`, `artifact_capture`, extensions, and ignore paths are read at plugin startup, so restart OpenCode/zl after changing them.
+
+`AGENTSTORE_CONFIG` overrides the `config.yaml` path; `AGENTSTORE_SETTINGS` overrides the legacy JSON path (also used for test injection).
+
+## 15. Compatibility Keys and Internally Generated Fields
 
 - `sync.opencode_url`: legacy single OpenCode target; new configurations use `sync.targets`.
 - `consolidation.redaction.enabled`: legacy redaction switch; new configurations use top-level `redaction.enabled`.

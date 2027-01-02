@@ -83,18 +83,33 @@ scope (used when none is passed) with the `/agentstore-scope` skill:
 /agentstore-scope project    # back to repo-only (default)
 ```
 
-The default persists in `~/.agentstore/settings.json` (`default_scope`) and is read
-fresh on each memory operation, so changes apply without a restart.
+The default persists in `~/.agentstore/config.yaml` under `plugins.agentstore.default_scope`
+and is read fresh on each memory operation, so changes apply without a restart.
+Legacy `~/.mem0/settings.json` provides per-key fallback, and
+`plugins.agentstore.opencode` / `plugins.agentstore.zl` override the shared value
+for a single host. See [the configuration reference](../../docs/zh/user/conf.md)
+(Chinese) or [English](../../docs/en/user/conf.md).
 `delete_all_memories` always requires an explicit `scope="global"` to delete
 user-wide, so changing the default can't trigger a cross-project wipe.
 
+## Artifact auto-capture
+
+On completion of write/edit tools, the plugin records an `artifact_event` memory for files inside the current project and auto-archives out-of-project documents/images (`.md`, `.docx`, `.pdf`, `.pptx`, `.png`, etc.) as artifacts, with a 60-second per-path debounce. Files inside another Git repository are skipped so editing a sibling repository from the current session does not create unexpected artifact copies.
+
+Configuration (restart OpenCode/zl after changing):
+
+- `~/.agentstore/config.yaml` -> `plugins.agentstore`: `artifact_capture: false` disables auto-capture (the explicit `save_artifact` tool still works); `artifact_ignore_paths: ["/tmp/opencode", "~/scratch"]` skips matching paths; `artifact_extensions: [...]` overrides the extension list.
+- Plugin options: `artifactCapture: false` also disables auto-capture (an option cannot re-enable it when config sets `artifact_capture: false`); `artifactIgnorePaths: [...]` adds more ignored paths (unioned with the config list); `artifactExtensions: [...]` overrides the config extension list.
+- Legacy `~/.mem0/settings.json` still works as a per-key fallback; `plugins.agentstore.opencode` / `.zl` override shared values per host.
+- Ignore paths use path-boundary prefix matching, expand `~`, and resolve relative paths against the launch/session directory.
+
 ## Capture and session context
 
-Automatic capture saves every tenth qualifying user prompt by default (`capture_every` setting, adjustable per project). Other exchanges and assistant conclusions can be saved through `add_memory` or the remember skill; this is not a complete transcript recorder. Captured text is truncated at 4,000 characters per message before inference (a single pasted log would otherwise burn tens of thousands of LLM tokens in one batch); explicit `add_memory`/remember saves are not truncated.
+Automatic capture saves every tenth qualifying user prompt by default (`plugins.agentstore.capture_every`). Other exchanges and assistant conclusions can be saved through `add_memory` or the remember skill; this is not a complete transcript recorder. Captured text is truncated at 4,000 characters per message before inference (a single pasted log would otherwise burn tens of thousands of LLM tokens in one batch); explicit `add_memory`/remember saves are not truncated.
 
 Automatic capture uses the user and repository IDs, with the session ID in metadata. Explicit `session`-scope writes and searches use the top-level `run_id` filter. A session-scoped search therefore does not automatically include project memories that only carry `metadata.session_id`.
 
-Automatic compaction and recall are throttled per session to prevent loops from multiplying LLM/S3 cost: `compaction_min_interval_seconds` (default 1800, `0` disables) limits pre-compaction `session_state` summary writes and compaction-time recall searches, and identical summaries are deduplicated; `auto_recall_min_interval_seconds` (default 60, `0` disables) limits automatic prompt, resume, and bash-error recall searches. Explicit `add_memory` / `search_memories` tools are never throttled by these gates. Both settings are read fresh from `~/.mem0/settings.json`.
+Automatic compaction and recall are throttled per session to prevent loops from multiplying LLM/S3 cost: `compaction_min_interval_seconds` (default 1800, `0` disables) limits pre-compaction `session_state` summary writes and compaction-time recall searches, and identical summaries are deduplicated; `auto_recall_min_interval_seconds` (default 60, `0` disables) limits automatic prompt, resume, and bash-error recall searches. Explicit `add_memory` / `search_memories` tools are never throttled by these gates. Both settings are read fresh from `plugins.agentstore` in `~/.agentstore/config.yaml` (with legacy `~/.mem0/settings.json` fallback).
 
 These `project`/`session`/`global` scopes are specific to this integration, not the Python plugins' `repo`/`dir`/`mine` scopes. An explicit `scope="global"` works per call when the user asks for cross-project memory; use `/agentstore-scope global` to make it the default.
 

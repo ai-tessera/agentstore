@@ -357,6 +357,149 @@ class TestArtifacts:
         resp = client.post("/artifacts/upload", data={}, files=files)
         assert resp.status_code == 422
 
+    def test_artifact_metadata_update_and_metadata_only_list(self, client):
+        import time
+        import uuid
+
+        session = f"meta-{uuid.uuid4().hex[:8]}"
+        save = client.post(
+            "/artifacts",
+            json={
+                "content": "metadata test content",
+                "type": "md",
+                "session_id": session,
+                "user_id": "u1",
+                "filename": "/tmp/report.md",
+                "description": "Q3 report",
+                "tags": ["work", "q3", "work"],
+            },
+        )
+        assert save.status_code == 200
+        saved = save.json()
+        aid = saved["artifact_id"]
+        assert saved["filename"] == "report.md"
+        assert saved["tags"] == ["q3", "work"]
+        assert saved["updated_at"] == saved["created_at"]
+
+        listed = client.get("/artifacts", params={"user_id": "u1", "session_id": session})
+        assert listed.status_code == 200
+        item = next(a for a in listed.json()["artifacts"] if a["artifact_id"] == aid)
+        assert item["filename"] == "report.md"
+        assert item["description"] == "Q3 report"
+        assert item["tags"] == ["q3", "work"]
+        assert item["created_at"] == saved["created_at"]
+        assert item["updated_at"] == saved["updated_at"]
+        assert "content" not in item
+        assert "content_base64" not in item
+
+        old_updated = saved["updated_at"]
+        time.sleep(0.01)
+        patched = client.patch(
+            f"/artifacts/{aid}",
+            json={"description": "Q4 report", "tags": ["b", "a", "b"]},
+        )
+        assert patched.status_code == 200
+        body = patched.json()
+        assert body["filename"] == "report.md"  # omitted field unchanged
+        assert body["description"] == "Q4 report"
+        assert body["tags"] == ["a", "b"]
+        assert body["updated_at"] > old_updated
+
+        got = client.get(f"/artifacts/{aid}").json()
+        assert got["filename"] == "report.md"
+        assert got["description"] == "Q4 report"
+        assert got["tags"] == ["a", "b"]
+        assert got["updated_at"] == body["updated_at"]
+        assert got["content"] == "metadata test content"
+
+        cleared = client.patch(f"/artifacts/{aid}", json={"filename": None, "tags": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["filename"] is None
+        assert cleared.json()["tags"] == []
+
+    def test_update_artifact_not_found(self, client):
+        resp = client.patch("/artifacts/art-nonexist", json={"description": "x"})
+        assert resp.status_code == 404
+
+    def test_multipart_upload_sets_filename_and_tags(self, client):
+        files = {"file": ("quarterly report.pdf", b"%PDF-1.4", "application/pdf")}
+        data = {
+            "session_id": "test-multipart-meta",
+            "user_id": "u1",
+            "type": "pdf",
+            "description": "Q3",
+            "tags": "finance, q3",
+        }
+        resp = client.post("/artifacts/upload", data=data, files=files)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["filename"] == "quarterly report.pdf"
+        assert body["tags"] == ["finance", "q3"]
+
+    def test_list_artifacts_pagination(self, client):
+        import uuid
+
+        session = f"page-{uuid.uuid4().hex[:8]}"
+        ids = []
+        for i in range(5):
+            save = client.post(
+                "/artifacts",
+                json={
+                    "content": f"page content {i}",
+                    "type": "txt",
+                    "session_id": session,
+                    "user_id": "u1",
+                    "filename": f"note-{i}.txt",
+                },
+            )
+            assert save.status_code == 200
+            ids.append(save.json()["artifact_id"])
+
+        page1 = client.get("/artifacts", params={"user_id": "u1", "session_id": session, "page": 1, "page_size": 2})
+        page2 = client.get("/artifacts", params={"user_id": "u1", "session_id": session, "page": 2, "page_size": 2})
+        page3 = client.get("/artifacts", params={"user_id": "u1", "session_id": session, "page": 3, "page_size": 2})
+        assert page1.status_code == page2.status_code == page3.status_code == 200
+        b1, b2, b3 = page1.json(), page2.json(), page3.json()
+        assert b1["total"] == b2["total"] == b3["total"] == 5
+        assert (b1["page"], b1["page_size"]) == (1, 2)
+        assert (b2["page"], b2["page_size"]) == (2, 2)
+        assert len(b1["artifacts"]) == len(b2["artifacts"]) == 2
+        assert len(b3["artifacts"]) == 1
+        seen = [a["artifact_id"] for b in (b1, b2, b3) for a in b["artifacts"]]
+        assert len(seen) == len(set(seen)) == 5
+        assert set(seen) == set(ids)
+        assert all("content" not in a and "content_base64" not in a for b in (b1, b2, b3) for a in b["artifacts"])
+
+    def test_list_artifacts_rejects_bad_pagination(self, client):
+        assert client.get("/artifacts", params={"user_id": "u1", "page_size": 0}).status_code == 422
+        assert client.get("/artifacts", params={"user_id": "u1", "page": 0}).status_code == 422
+
+    def test_legacy_index_metadata_fallback(self, client):
+        import json
+        from pathlib import Path
+
+        save = _save_text_artifact(client, content="legacy", session_id="legacy-meta", type="pdf")
+        aid = save.json()["artifact_id"]
+        index_path = Path("/tmp/agentstore-test-data/artifacts/_index") / f"{aid}.json"
+        index = json.loads(index_path.read_text())
+        created = index["created_at"]
+        index.pop("filename", None)
+        index.pop("tags", None)
+        index.pop("updated_at", None)
+        index["description"] = "auto-captured artifact: /tmp/legacy-report.pdf"
+        index_path.write_text(json.dumps(index))
+
+        got = client.get(f"/artifacts/{aid}").json()
+        assert got["filename"] == "legacy-report.pdf"
+        assert got["tags"] == []
+        assert got["updated_at"] == created
+
+        listed = client.get("/artifacts", params={"user_id": "u1", "session_id": "legacy-meta"}).json()
+        item = next(a for a in listed["artifacts"] if a["artifact_id"] == aid)
+        assert item["filename"] == "legacy-report.pdf"
+        assert item["tags"] == []
+        assert item["updated_at"] == created
+
 
 def _save_text_artifact(client, content="def foo(): pass", user_id="u1", session_id="test-s1", type="code"):
     return client.post(

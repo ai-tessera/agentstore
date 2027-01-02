@@ -29,15 +29,32 @@ Resolve identity from the `MEM0_*` environment variables set by the plugin's `sh
 echo "user_id=${MEM0_USER_ID:-${USER:-default}}"
 echo "project_id=${MEM0_APP_ID:-}"
 echo "branch=${MEM0_BRANCH:-main}"
-_S="$HOME/.agentstore/settings.json"
-_SCOPE="$(grep -o '"default_scope"[[:space:]]*:[[:space:]]*"[a-z]*"' "$_S" 2>/dev/null | grep -o '[a-z]*"$' | tr -d '"')"
-echo "default_scope=${_SCOPE:-project}"
 ```
+
+Then resolve `default_scope` from `$HOME/.agentstore/config.yaml` (or
+`$AGENTSTORE_CONFIG`), in order: host override
+`plugins.agentstore.<host>.default_scope` (`opencode` or `zl`), shared
+`plugins.agentstore.default_scope`, legacy `~/.mem0/settings.json`
+`default_scope` (or `$AGENTSTORE_SETTINGS`), then `project`. Extract only the
+plugin section so credentials are not printed:
+
+```bash
+_CFG="${AGENTSTORE_CONFIG:-$HOME/.agentstore/config.yaml}"
+[ -f "$_CFG" ] && awk '
+  /^plugins:[[:space:]]*(#.*)?$/ { in_plugins=1; next }
+  in_plugins && /^[^[:space:]#]/ { in_plugins=0 }
+  in_plugins { print }
+' "$_CFG"
+_LEGACY="${AGENTSTORE_SETTINGS:-$HOME/.mem0/settings.json}"
+[ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
+```
+
+Report the effective value.
 
 - `user_id`: from `MEM0_USER_ID`, falling back to `$USER`
 - `project_id`: from `MEM0_APP_ID`
 - `branch`: from `MEM0_BRANCH` (the plugin's resolved value; falls back to `main` outside a git repo)
-- `default_scope`: from `~/.agentstore/settings.json` (`default_scope`), falling back to `project`. This is the scope memory tools use when none is given; change it with `/agentstore-scope`.
+- `default_scope`: effective value from `plugins.agentstore` in `~/.agentstore/config.yaml` (host override > shared > legacy JSON fallback > `project`). This is the scope memory tools use when none is given; change it with `/agentstore-scope`.
 
 PASS if `user_id` and `project_id` are non-empty. WARN if `project_id` is empty — the `shell.env` hook may not have fired (restart OpenCode). Report the branch verbatim from `MEM0_BRANCH`; never invent a string like `(not a git repo)`.
 

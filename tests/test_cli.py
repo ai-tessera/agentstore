@@ -49,6 +49,10 @@ class FakeClient:
         self.calls.append(("PUT", path, json))
         return self._match("PUT", path)
 
+    def patch(self, path, json=None):
+        self.calls.append(("PATCH", path, json))
+        return self._match("PATCH", path)
+
     def upload(self, path, file_path=None, fields=None):
         self.calls.append(("UPLOAD", path, file_path, fields))
         return self._match("POST", path)
@@ -247,10 +251,15 @@ class TestArtCommands:
                 200, {"artifact_id": "art-12345678", "s3_path": "s3://b/artifacts/default/cli/art-12345678.md"}
             )
         }
-        monkeypatch.setattr("agentstore_cli.commands.art.Client", mock_client(routes))
-        result = runner.invoke(app, ["art", "save", str(f)])
+        client_cls = mock_client(routes)
+        monkeypatch.setattr("agentstore_cli.commands.art.Client", client_cls)
+        result = runner.invoke(app, ["art", "save", str(f), "--tags", "report, q3"])
         assert result.exit_code == 0
         assert "art-12345678" in result.output
+        fields = client_cls.state["instances"][0].calls[0][3]
+        assert fields["filename"] == "report.md"
+        assert fields["tags"] == "report,q3"
+        assert "description" not in fields
 
     def test_art_get_not_found(self, monkeypatch, mock_client):
         monkeypatch.setattr("agentstore_cli.commands.art.Client", mock_client({}))
@@ -261,13 +270,66 @@ class TestArtCommands:
     def test_art_list(self, monkeypatch, mock_client):
         routes = {
             ("GET", "/artifacts"): FakeResponse(
-                200, {"artifacts": [{"artifact_id": "art-1", "type": "md", "session_id": "s1"}], "total": 1}
+                200,
+                {
+                    "artifacts": [
+                        {
+                            "artifact_id": "art-1",
+                            "filename": "report.md",
+                            "type": "md",
+                            "session_id": "s1",
+                            "description": "Q3 report",
+                            "tags": ["q3"],
+                            "created_at": 1792300000.0,
+                            "updated_at": 1792303600.0,
+                        }
+                    ],
+                    "total": 1,
+                },
             )
         }
         monkeypatch.setattr("agentstore_cli.commands.art.Client", mock_client(routes))
         result = runner.invoke(app, ["art", "list"])
         assert result.exit_code == 0
         assert "art-1" in result.output
+        assert "report.md" in result.output
+        assert "Q3 report" in result.output
+        assert "q3" in result.output
+
+    def test_art_list_pagination_footer(self, monkeypatch, mock_client):
+        routes = {
+            ("GET", "/artifacts"): FakeResponse(
+                200,
+                {
+                    "artifacts": [{"artifact_id": "art-2", "type": "md", "session_id": "s1"}],
+                    "total": 57,
+                    "page": 2,
+                    "page_size": 50,
+                },
+            )
+        }
+        monkeypatch.setattr("agentstore_cli.commands.art.Client", mock_client(routes))
+        result = runner.invoke(app, ["art", "list", "--size", "50", "--page", "2"])
+        assert result.exit_code == 0
+        assert "Page 2" in result.output
+        assert "page size 50" in result.output
+        assert "total 57" in result.output
+
+    def test_art_update(self, monkeypatch, mock_client):
+        routes = {("PATCH", "/artifacts/art-1"): FakeResponse(200, {"artifact_id": "art-1", "filename": "new.pdf"})}
+        client_cls = mock_client(routes)
+        monkeypatch.setattr("agentstore_cli.commands.art.Client", client_cls)
+        result = runner.invoke(app, ["art", "update", "art-1", "--name", "new.pdf", "--desc", "Q4", "--tags", "a, b"])
+        assert result.exit_code == 0
+        assert "art-1" in result.output
+        patch_call = [c for c in client_cls.state["instances"][0].calls if c[0] == "PATCH"][0]
+        assert patch_call[2] == {"filename": "new.pdf", "description": "Q4", "tags": ["a", "b"]}
+
+    def test_art_update_requires_field(self, monkeypatch, mock_client):
+        monkeypatch.setattr("agentstore_cli.commands.art.Client", mock_client({}))
+        result = runner.invoke(app, ["art", "update", "art-1"])
+        assert result.exit_code == 1
+        assert "Specify at least one" in result.output
 
 
 class TestBackupCommands:

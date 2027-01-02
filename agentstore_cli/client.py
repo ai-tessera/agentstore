@@ -70,6 +70,9 @@ class Client:
     def put(self, path: str, json: dict | None = None) -> httpx.Response:
         return self._wrap(self._http.put, f"{self.base}{path}", json=json)
 
+    def patch(self, path: str, json: dict | None = None) -> httpx.Response:
+        return self._wrap(self._http.patch, f"{self.base}{path}", json=json)
+
     def upload(self, path: str, file_path: str, fields: dict | None = None) -> httpx.Response:
         """Multipart file upload (raw bytes, no base64)"""
         import mimetypes

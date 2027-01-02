@@ -59,7 +59,7 @@ agentstore backup && agentstore restore --all          # session backup & restor
 | `agentstore import docs\|opencode\|zl\|codex`             | Knowledge / history import (`--all-projects` auto-discovery)      |
 | `agentstore knowledge list\|get`                          | Knowledge inventory (read side of `import docs`)                  |
 | `agentstore backup` · `restore <id>\|--all`               | Session backup & cross-device restore                             |
-| `agentstore art save\|get\|list\|delete`                  | Artifact hosting                                                  |
+| `agentstore art save\|get\|list\|update\|delete`          | Artifact hosting                                                  |
 | `agentstore consolidate status\|trigger\|retry`           | Episode/rule/task distillation                                    |
 | `agentstore migrate vectors\|verify\|reembed`             | Vector-backend migration, verification & in-place re-embedding    |
 | `agentstore storage cleanup [--target vectors] [--force]` | Preview/cleanup LanceDB old versions & unverified S3 files        |

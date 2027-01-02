@@ -3,11 +3,34 @@
 # alternatives; uncomment only the alternatives you intend to use.
 # Credentials can be written literally here or use ${ENV_VAR} placeholders. Resolution order:
 # shell env > ~/.agentstore/exports > literals in this file.
+# This file also carries runtime settings for the OpenCode/zhanlu plugin under
+# plugins.agentstore. Legacy ~/.mem0/settings.json remains a per-key fallback;
+# plugin options in opencode.json/zhanlu.json can further restrict artifact capture
+# and override artifact extensions (ignore paths are unioned).
 
 # Identity: all memory reads/writes normalize into this namespace.
 # Keep the same value on every device that shares the memory pool.
 identity:
   user_id: default
+
+# OpenCode/zhanlu plugin runtime settings. Shared values apply to both hosts; optional
+# per-host opencode:/zl: blocks override them. capture_every, default_scope, and throttle
+# settings are read without restart; global_search and artifact_* settings are read at
+# plugin startup (restart OpenCode/zl after changing them).
+plugins:
+  agentstore:
+    capture_every: 10                  # Captured user messages per memory extraction batch.
+    global_search: true                # Recall across all projects for this user; false = current project only.
+    default_scope: project             # project, session, or global when a tool omits scope.
+    compaction_min_interval_seconds: 1800 # Min seconds between automatic compaction writes/recalls; 0 disables.
+    auto_recall_min_interval_seconds: 60  # Min seconds between automatic prompt/resume/error recalls; 0 disables.
+    artifact_capture: true             # Auto-save out-of-project documents/images; explicit save_artifact still works.
+    artifact_ignore_paths: []          # Paths skipped by artifact auto-capture; supports ~ and launch/session-relative paths.
+    # artifact_extensions: [md, markdown, pdf, pptx, docx, html, htm, png, jpg, jpeg, txt, svg] # Override suffix list.
+    # opencode:                        # Optional OpenCode-only overrides.
+    #   artifact_capture: false
+    # zl:                              # Optional zl-only overrides.
+    #   capture_every: 5
 
 # Session sync: poll Agent APIs and/or scan rollout files, then back sessions up to storage.
 # directory: auto discovers all projects through GET /project; a concrete path limits API
@@ -58,6 +81,9 @@ storage:
   # local, but manually added memories and artifacts cannot be regenerated. Production uses s3.
 
 # Artifact hosting: raw bytes go directly to object storage.
+# Client-side auto-capture is configured under plugins.agentstore above (artifact_capture,
+# artifact_ignore_paths, artifact_extensions). Restart OpenCode/zl after changing those.
+# See docs/zh/user/manual.md and docs/en/user/manual.md (2.4).
 artifacts:
   max_size_mb: 5120                    # Per-artifact MiB cap; 5120 MiB = S3 single-PUT limit.
 

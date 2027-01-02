@@ -34,6 +34,7 @@ const originalFetch = globalThis.fetch;
 const originalUrl = process.env.AGENTSTORE_URL;
 const originalHome = process.env.HOME;
 const originalSettings = process.env.AGENTSTORE_SETTINGS;
+const originalConfig = process.env.AGENTSTORE_CONFIG;
 
 type Captured = { url: string; method: string; body: string };
 
@@ -81,6 +82,8 @@ async function makePlugin(
     searchResults?: any[];
     settings?: Record<string, unknown>;
     ctx?: Record<string, unknown>;
+    pluginOptions?: Record<string, unknown>;
+    configYaml?: string;
   } = {},
 ) {
   process.env.AGENTSTORE_URL = HOST;
@@ -91,8 +94,16 @@ async function makePlugin(
   const settingsFile = join(home, "settings.json");
   writeFileSync(settingsFile, JSON.stringify(opts.settings));
   process.env.AGENTSTORE_SETTINGS = settingsFile;
+  if (opts.configYaml !== undefined) {
+    const configFile = join(home, ".agentstore", "config.yaml");
+    mkdirSync(join(home, ".agentstore"), { recursive: true });
+    writeFileSync(configFile, opts.configYaml);
+    process.env.AGENTSTORE_CONFIG = configFile;
+  } else {
+    delete process.env.AGENTSTORE_CONFIG;
+  }
   globalThis.fetch = makeFetch(calls, opts) as any;
-  const plugin = (await AgentStorePlugin(makeCtx(opts.ctx), {})) as any;
+  const plugin = (await AgentStorePlugin(makeCtx(opts.ctx), opts.pluginOptions ?? {})) as any;
   return plugin;
 }
 
@@ -106,6 +117,8 @@ afterEach(async () => {
   else process.env.HOME = originalHome;
   if (originalSettings === undefined) delete process.env.AGENTSTORE_SETTINGS;
   else process.env.AGENTSTORE_SETTINGS = originalSettings;
+  if (originalConfig === undefined) delete process.env.AGENTSTORE_CONFIG;
+  else process.env.AGENTSTORE_CONFIG = originalConfig;
   // Drain any pending async POSTs before the next test to avoid cross-test leaks
   await new Promise((r) => setTimeout(r, 500));
 });
@@ -535,8 +548,251 @@ describe("tool hooks", () => {
     expect(artCalls[0].body).toContain(ZH_OUT_OF_PROJECT_CONTENT);
     expect(artCalls[0].body).toContain("auto-captured");
     expect(artCalls[0].body).toContain("/tmp/out.md");
+    expect(artCalls[0].body).toContain('"filename":"out.md"');
     const inProject = calls.filter((c) => c.url.includes("/v3/memories/add/") && c.body.includes("artifact_event"));
     expect(inProject.length).toBe(0);
+  });
+
+  test("out-of-project doc in another Git repo -> skipped (scheme A)", async () => {
+    const otherRepo = mkdtempSync(join(tmpdir(), "as-other-repo-"));
+    mkdirSync(join(otherRepo, ".git"));
+    const file = join(otherRepo, "notes.md");
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, { ctx: { worktree: "/proj", directory: "/proj" } });
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: file, content: "# external repo doc" }, sessionID: "ses_otherrepo" },
+      {},
+    );
+    await flush();
+    const artCalls = calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts"));
+    expect(artCalls.length).toBe(0);
+    const eventCalls = calls.filter((c) => c.url.includes("/v3/memories/add/") && c.body.includes("artifact_event"));
+    expect(eventCalls.length).toBe(0);
+  });
+
+  test("artifactCapture=false disables auto-capture, explicit save_artifact tool still works", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      pluginOptions: { artifactCapture: false },
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: "/tmp/out.md", content: "x" }, sessionID: "ses_disabled" },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+
+    const dir = mkdtempSync(join(tmpdir(), "as-explicit-"));
+    const fp = join(dir, "manual.md");
+    writeFileSync(fp, "# manual");
+    const result = await hooks.tool.save_artifact.execute({ path: fp });
+    expect(result).toContain("Artifact saved:");
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(1);
+  });
+
+  test("artifactIgnorePaths skips matching directory and respects path boundary", async () => {
+    const root = mkdtempSync(join(tmpdir(), "as-ignore-"));
+    const ignoredDir = join(root, "ignored");
+    const siblingDir = join(root, "ignored2");
+    mkdirSync(ignoredDir);
+    mkdirSync(siblingDir);
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      pluginOptions: { artifactIgnorePaths: [ignoredDir] },
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: join(ignoredDir, "doc.md"), content: "# ignored" }, sessionID: "ses_ignore" },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: join(siblingDir, "doc.md"), content: "# kept" }, sessionID: "ses_keep" },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(1);
+  });
+
+  test("artifactIgnorePaths resolves relative paths against launch/session directory", async () => {
+    const project = mkdtempSync(join(tmpdir(), "as-rel-ignore-"));
+    const ignoredDir = join(project, "scratch");
+    mkdirSync(ignoredDir);
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      pluginOptions: { artifactIgnorePaths: "scratch" },
+      ctx: { worktree: project, directory: project },
+    });
+    await hooks["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: join(ignoredDir, "doc.md"), content: "# ignored" },
+        sessionID: "ses_rel_ignore",
+      },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+    expect(calls.filter((c) => c.url.includes("/v3/memories/add/") && c.body.includes("artifact_event")).length).toBe(
+      0,
+    );
+  });
+
+  test("artifactIgnorePaths relative paths use ctx.directory when non-Git worktree is /", async () => {
+    const project = mkdtempSync(join(tmpdir(), "as-rel-ignore-nongit-"));
+    const ignoredDir = join(project, "scratch");
+    mkdirSync(ignoredDir);
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      pluginOptions: { artifactIgnorePaths: "scratch" },
+      ctx: { worktree: "/", directory: project },
+    });
+    await hooks["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: join(ignoredDir, "doc.md"), content: "# ignored" },
+        sessionID: "ses_rel_ignore_nongit",
+      },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+  });
+
+  test("settings artifact_capture/artifact_ignore_paths work without plugin options", async () => {
+    const home = mkdtempSync(join(tmpdir(), "as-settings-home-"));
+    const ignoredDir = join(home, "scratch");
+    mkdirSync(ignoredDir, { recursive: true });
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      settings: { artifact_ignore_paths: [ignoredDir] },
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: join(ignoredDir, "doc.md"), content: "# ignored" },
+        sessionID: "ses_setting_ignore",
+      },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+
+    const calls2: Captured[] = [];
+    const hooks2 = await makePlugin(calls2, {
+      settings: { artifact_capture: false },
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks2["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: "/tmp/out-settings-off.md", content: "# off" },
+        sessionID: "ses_setting_off",
+      },
+      {},
+    );
+    await flush();
+    expect(calls2.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+  });
+
+  test("plugins.agentstore in config.yaml configures artifact capture and extensions", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      configYaml: [
+        "plugins:",
+        "  agentstore:",
+        "    artifact_extensions: [.foo, bar]",
+        "    artifact_ignore_paths: [/tmp/config-ignore]",
+        "",
+      ].join("\n"),
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    const root = mkdtempSync(join(tmpdir(), "as-config-ext-"));
+    await hooks["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: join(root, "doc.md"), content: "# not configured" },
+        sessionID: "ses_cfg_md",
+      },
+      {},
+    );
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: join(root, "doc.foo"), content: "# configured" }, sessionID: "ses_cfg_foo" },
+      {},
+    );
+    await flush();
+    const saved = calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts"));
+    expect(saved.length).toBe(1);
+    expect(saved[0].body).toContain("doc.foo");
+  });
+
+  test("config.yaml overrides legacy settings and host override wins over shared", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      settings: { artifact_capture: false, capture_every: 1 },
+      configYaml: [
+        "plugins:",
+        "  agentstore:",
+        "    artifact_capture: false",
+        "    capture_every: 5",
+        "    opencode:",
+        "      artifact_capture: true",
+        "      capture_every: 2",
+        "",
+      ].join("\n"),
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_BATCH_MESSAGE(1) }] });
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/")).length).toBe(0);
+    await hooks["chat.message"]({}, { parts: [{ type: "text", text: ZH_BATCH_MESSAGE(2) }] });
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/v3/memories/add/")).length).toBe(1);
+
+    await hooks["tool.execute.after"](
+      {
+        tool: "Write",
+        args: { file_path: "/tmp/out-config-override.md", content: "# saved" },
+        sessionID: "ses_cfg_override",
+      },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(1);
+  });
+
+  test("artifact_capture false in config.yaml disables auto-capture without legacy file", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      configYaml: ["plugins:", "  agentstore:", "    artifact_capture: false", ""].join("\n"),
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: "/tmp/out-config-off.docx", content: "off" }, sessionID: "ses_cfg_off" },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
+  });
+
+  test("artifactIgnorePaths expands ~ against HOME", async () => {
+    const calls: Captured[] = [];
+    const hooks = await makePlugin(calls, {
+      pluginOptions: { artifactIgnorePaths: ["~/scratch"] },
+      ctx: { worktree: "/proj", directory: "/proj" },
+    });
+    const ignoredDir = join(process.env.HOME || "", "scratch");
+    mkdirSync(ignoredDir, { recursive: true });
+    await hooks["tool.execute.after"](
+      { tool: "Write", args: { file_path: join(ignoredDir, "doc.md"), content: "# ignored" }, sessionID: "ses_tilde" },
+      {},
+    );
+    await flush();
+    expect(calls.filter((c) => c.method === "POST" && c.url.includes("/artifacts")).length).toBe(0);
   });
 });
 

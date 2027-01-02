@@ -105,7 +105,7 @@ Cross-cutting facts that do not belong to any single module:
 - **Auto-capture internals** (`plugins/opencode/opencode-mem0.ts`):
   `extractUserText` keeps non-synthetic text parts, `<10` chars skipped;
   `flushCapture` fires when the buffer reaches `loadCaptureEvery()`
-  (`~/.mem0/settings.json` `capture_every`, default 10, read fresh per check) and
+  (`plugins.agentstore.capture_every` in `config.yaml`, default 10, read fresh per check; legacy `~/.mem0/settings.json` fallback) and
   on `experimental.session.compacting` (`flush_reason` recorded); fire-and-forget
   with silent catch — service downtime never blocks chat.
 - **Re-distillation**: `_pending_sessions` compares session `updated` timestamps
@@ -191,7 +191,7 @@ User-facing endpoint reference with curl examples and pitfalls: [`docs/en/user/a
 - **Mem0 v3-compatible subset**: `POST /v3/memories/{,/add/,/search/}`, `GET/PUT/DELETE /v1/memories/{id}`, `DELETE /v1/memories/` (user-wide, or scoped by `app_id`/`run_id`/`agent_id`), `/v1/memories/{id}/history/`, `/v1/entities/`, `/v1/ping/`, `/v1/event/{event_id}/` (async receipts).
 - **Sessions**: `GET /sessions`, `/sessions/{sid}` (recall→sessions fallback), `DELETE /sessions/{sid}` (cascade: memories/objects/cursors), `/sessions/{sid}/episodes`, `POST /sessions/{sid}/messages` (importer path; optional `session_created_at`/`session_updated_at` carry source-side real times so import time is not recorded as session creation time).
 - **Backup**: `POST /backups` (CLI exposes as `agentstore backup`), `GET /backups`, `GET /backups/{sid}`; restore: `POST /sessions/restore` (with projectID matching/path remapping/message-count protection).
-- **Knowledge/Artifacts**: `POST /knowledge/docs`, `GET /knowledge/docs{,/content}`; `POST /artifacts{,/upload}`, `GET /artifacts{,/{id},/{id}/content}`, `DELETE /artifacts/{id}` (O(1) `_index` pointer resolution; multipart direct-to-S3, no base64 bloat; delete does not cascade).
+- **Knowledge/Artifacts**: `POST /knowledge/docs`, `GET /knowledge/docs{,/content}`; `POST /artifacts{,/upload}`, `GET /artifacts{,/{id},/{id}/content}`, `PATCH /artifacts/{id}`, `DELETE /artifacts/{id}` (O(1) `_index` pointer resolution; multipart direct-to-S3, no base64 bloat; delete does not cascade).
 - **Governance**: `GET /consolidate/status` (with live progress), `POST /consolidate/trigger` (async trigger), `POST /consolidate/retry`, `POST /consolidate/gc`, `GET /tasks/active`, `GET /health`, `GET /usage`.
 - MCP mounted at `/mcp` (streamable HTTP); upstream errors become 502+JSON (never bare 500s); migration gate returns 409.
 
@@ -207,7 +207,7 @@ User-facing endpoint reference with curl examples and pitfalls: [`docs/en/user/a
 
 ### 3.12 OpenCode Plugin (`plugins/opencode/opencode-mem0.ts`, TypeScript)
 
-- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 10, `~/.mem0/settings.json`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves artifact copies otherwise; `tool.execute.before` blocks writes to MEMORY.md. Compaction-side summary writes and recall searches are throttled per session (`compaction_min_interval_seconds`, default 1800; identical summaries deduped); automatic prompt/resume/error recall is throttled per session (`auto_recall_min_interval_seconds`, default 60). Explicit memory tool calls bypass these automatic-operation gates.
+- **Capture**: `chat.message` hook buffers each user message and submits the accumulated batch for distillation every `capture_every` messages (default 10, `plugins.agentstore` in `config.yaml`; fire-and-forget, silent on failure); leftover buffer flushes on `experimental.session.compacting`; `tool.execute.after` records artifact events for in-project writes and saves out-of-project, non-Git, allowlisted files as artifact copies otherwise (ignored paths skipped); `tool.execute.before` blocks writes to MEMORY.md. Compaction-side summary writes and recall searches are throttled per session (`compaction_min_interval_seconds`, default 1800; identical summaries deduped); automatic prompt/resume/error recall is throttled per session (`auto_recall_min_interval_seconds`, default 60). Explicit memory tool calls bypass these automatic-operation gates.
 - **Injection**: first-message system context (memory count, top memories, three rule prefixes, interrupted tasks, scope guidance); transform hook is idempotent.
 - **Robustness**: silent degradation when the service is unreachable; port resolution `$AGENTSTORE_URL` > port file > 8080.
 - No `MEM0_API_KEY` required (self-hosted semantics; falls back to an `agentstore-local` placeholder).

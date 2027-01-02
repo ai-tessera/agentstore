@@ -1979,6 +1979,66 @@ class MemoryService:
     # Artifact management
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _normalize_artifact_filename(filename: str | None) -> str | None:
+        if filename is None:
+            return None
+        name = filename.strip()
+        if not name:
+            return None
+        name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        return name or None
+
+    @staticmethod
+    def _normalize_artifact_description(description: str | None) -> str | None:
+        if description is None:
+            return None
+        value = description.strip()
+        return value or None
+
+    @staticmethod
+    def _normalize_artifact_tags(tags: list[str] | None) -> list[str]:
+        if not tags:
+            return []
+        if isinstance(tags, str):
+            tags = tags.split(",")
+        return sorted({str(tag).strip() for tag in tags if str(tag).strip()})
+
+    @staticmethod
+    def _legacy_artifact_filename(description: str | None) -> str | None:
+        """Recover original filename from pre-filename metadata (best effort)."""
+        if not description:
+            return None
+        desc = description.strip()
+        prefix = "auto-captured artifact: "
+        if desc.startswith(prefix):
+            desc = desc[len(prefix) :].strip()
+        if "/" in desc or "\\" in desc:
+            base = desc.replace("\\", "/").rsplit("/", 1)[-1].strip()
+            return base or None
+        if desc and " " not in desc and "." in desc:
+            return desc
+        return None
+
+    @classmethod
+    def _with_artifact_defaults(cls, index: dict) -> dict:
+        """Fill metadata fields missing from legacy _index files on read."""
+        item = dict(index)
+        item["filename"] = cls._normalize_artifact_filename(item.get("filename")) or cls._legacy_artifact_filename(
+            item.get("description")
+        )
+        item["tags"] = cls._normalize_artifact_tags(item.get("tags"))
+        item["updated_at"] = item.get("updated_at") or item.get("created_at")
+        return item
+
+    async def _read_artifact_index(self, artifact_id: str) -> dict | None:
+        try:
+            async with self._storage.open(f"artifacts/_index/{artifact_id}.json") as f:
+                index = json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            return None
+        return self._with_artifact_defaults(index)
+
     async def save_artifact(
         self,
         content: "str | bytes | 'typing.BinaryIO'",
@@ -1986,6 +2046,8 @@ class MemoryService:
         session_id: str,
         user_id: str,
         description: str | None = None,
+        filename: str | None = None,
+        tags: list[str] | None = None,
     ) -> Artifact:
         """Save artifact to object storage (supports text str, binary bytes, streaming BinaryIO)
 
@@ -2038,6 +2100,9 @@ class MemoryService:
             s3_path = await self._storage.store(artifact_path, content, overwrite=True)
             embedded = None
 
+        filename = self._normalize_artifact_filename(filename)
+        description = self._normalize_artifact_description(description)
+        tags = self._normalize_artifact_tags(tags)
         artifact = Artifact(
             artifact_id=artifact_id,
             session_id=session_id,
@@ -2046,8 +2111,11 @@ class MemoryService:
             content=embedded,
             s3_path=s3_path,
             size_bytes=size_bytes,
+            filename=filename,
             description=description,
+            tags=tags,
         )
+        artifact.updated_at = artifact.created_at
 
         # Write _index pointer file: artifact_id -> s3 path, GET /artifacts/{id} O(1) resolution
         index_data = {
@@ -2057,9 +2125,12 @@ class MemoryService:
             "type": type,
             "session_id": session_id,
             "user_id": uid,
+            "filename": filename,
             "description": description,
+            "tags": tags,
             "size_bytes": artifact.size_bytes,
             "created_at": artifact.created_at,
+            "updated_at": artifact.updated_at,
             "encoding": encoding,
         }
         if origin:
@@ -2080,10 +2151,8 @@ class MemoryService:
         content_base64 (for download/restore); large artifacts return metadata only.
         Returns None if not found.
         """
-        try:
-            async with self._storage.open(f"artifacts/_index/{artifact_id}.json") as f:
-                index = json.loads(f.read().decode("utf-8"))
-        except FileNotFoundError:
+        index = await self._read_artifact_index(artifact_id)
+        if index is None:
             return None
 
         encoding = index.get("encoding", "text")
@@ -2107,31 +2176,103 @@ class MemoryService:
                     pass
         return index
 
-    async def list_artifacts(self, user_id: str, session_id: str | None = None) -> list[dict]:
-        """List artifacts (prefix scan)
-
-        list_files returns paths relative to prefix:
-        - Without session: {session_id}/{artifact_id}.{type}
-        - With session: {artifact_id}.{type}
-        """
+    async def _list_artifact_files(self, user_id: str, session_id: str | None = None) -> tuple[str, list[str]]:
         uid, _ = self._resolve_user_id(user_id)
         prefix = f"artifacts/{uid}/{session_id}" if session_id else f"artifacts/{uid}"
         files = await self._storage.list_files(prefix, recursive=True)
-        items = []
-        for f in files:
-            parts = f.split("/")
-            name = parts[-1]
-            if not name or name == "_index":
-                continue
-            items.append(
-                {
-                    "artifact_id": name.rsplit(".", 1)[0] if "." in name else name,
-                    "type": name.rsplit(".", 1)[-1] if "." in name else "unknown",
-                    "session_id": session_id or (parts[-2] if len(parts) >= 2 else None),
-                    "s3_key": f,
-                }
-            )
-        return items
+        # LocalFileStorage.rglob order is filesystem-dependent; sort for stable pagination.
+        files = sorted(f for f in files if (f.rsplit("/", 1)[-1] or "") not in ("", "_index"))
+        return uid, files
+
+    async def _artifact_list_item(self, storage_key: str, uid: str, session_id: str | None) -> dict:
+        """Build metadata-only list item for one artifact file (never reads content)."""
+        parts = storage_key.split("/")
+        name = parts[-1]
+        artifact_id = name.rsplit(".", 1)[0] if "." in name else name
+        art_type = name.rsplit(".", 1)[-1] if "." in name else "unknown"
+        fallback_session = session_id or (parts[-2] if len(parts) >= 2 else None)
+        index = await self._read_artifact_index(artifact_id)
+        if index is None:
+            return {
+                "artifact_id": artifact_id,
+                "type": art_type,
+                "session_id": fallback_session,
+                "user_id": uid,
+                "filename": None,
+                "description": None,
+                "tags": [],
+                "size_bytes": None,
+                "created_at": None,
+                "updated_at": None,
+                "s3_key": storage_key,
+            }
+        item = {
+            "artifact_id": index.get("artifact_id", artifact_id),
+            "type": index.get("type", art_type),
+            "session_id": index.get("session_id", fallback_session),
+            "user_id": index.get("user_id", uid),
+            "filename": index.get("filename"),
+            "description": index.get("description"),
+            "tags": index.get("tags", []),
+            "size_bytes": index.get("size_bytes"),
+            "created_at": index.get("created_at"),
+            "updated_at": index.get("updated_at"),
+            "s3_key": storage_key,
+        }
+        if index.get("s3_path"):
+            item["s3_path"] = index["s3_path"]
+        if index.get("origin_user_id"):
+            item["origin_user_id"] = index["origin_user_id"]
+        return item
+
+    async def list_artifacts(self, user_id: str, session_id: str | None = None) -> list[dict]:
+        """List artifact metadata (prefix scan; no content reads)."""
+        uid, files = await self._list_artifact_files(user_id, session_id)
+        return [await self._artifact_list_item(f, uid, session_id) for f in files]
+
+    async def list_artifacts_page(
+        self,
+        user_id: str,
+        session_id: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict:
+        """Paginated metadata-only artifact list (stable path ordering)."""
+        if page < 1:
+            raise ValueError("page must be >= 1")
+        if page_size < 1:
+            raise ValueError("page_size must be >= 1")
+        uid, files = await self._list_artifact_files(user_id, session_id)
+        total = len(files)
+        start = (page - 1) * page_size
+        items = [await self._artifact_list_item(f, uid, session_id) for f in files[start : start + page_size]]
+        return {"artifacts": items, "total": total, "page": page, "page_size": page_size}
+
+    async def update_artifact(self, artifact_id: str, updates: dict) -> dict | None:
+        """Partially update artifact metadata (_index only; content stays immutable)."""
+        index = await self._read_artifact_index(artifact_id)
+        if index is None:
+            return None
+        changed = False
+        if "filename" in updates:
+            index["filename"] = self._normalize_artifact_filename(updates["filename"])
+            changed = True
+        if "description" in updates:
+            index["description"] = self._normalize_artifact_description(updates["description"])
+            changed = True
+        if "tags" in updates:
+            index["tags"] = self._normalize_artifact_tags(updates["tags"])
+            changed = True
+        if not changed:
+            return index
+        index["updated_at"] = time.time()
+        await self._storage.store(
+            f"artifacts/_index/{artifact_id}.json",
+            json.dumps(index, ensure_ascii=False),
+            overwrite=True,
+        )
+        logger.info(f"Artifact updated: {artifact_id}")
+        return index
 
     async def delete_artifact(self, artifact_id: str) -> None:
         """Delete artifact and its _index pointer (not cascaded by delete_session)
@@ -2139,7 +2280,7 @@ class MemoryService:
         Raises:
             FileNotFoundError: Artifact not found
         """
-        index = await self.get_artifact(artifact_id)
+        index = await self._read_artifact_index(artifact_id)
         if index is None:
             raise FileNotFoundError(f"Artifact not found: {artifact_id}")
         storage_key = index.get("storage_key", "")

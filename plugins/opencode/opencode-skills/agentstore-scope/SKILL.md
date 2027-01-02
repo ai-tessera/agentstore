@@ -6,9 +6,12 @@ description: Views or changes the default memory scope (project, session, or glo
 # AgentStore Scope
 
 View or change the **default memory scope** — the scope the memory tools use when
-no explicit `scope` is given. The setting persists in `~/.agentstore/settings.json`
-(`default_scope`) and the plugin reads it fresh on each memory operation, so a
-change takes effect immediately in the current session.
+no explicit `scope` is given. The setting persists in `~/.agentstore/config.yaml`
+under `plugins.agentstore.default_scope` (with optional `plugins.agentstore.opencode`
+/ `plugins.agentstore.zl` host overrides), and the plugin reads the effective value
+fresh on each memory operation, so a change takes effect immediately in the current
+session. Legacy `~/.mem0/settings.json` still provides per-key fallback when the
+config key is absent.
 
 The three scopes:
 
@@ -30,14 +33,27 @@ Look at the user's message for a target scope word: `project`, `session`, or
 
 ### Step 2: View mode — show the current scope
 
-1. Read the current default scope from settings:
+1. Resolve the current default scope in precedence order:
+
+   - `plugins.agentstore.<host>.default_scope` in `$HOME/.agentstore/config.yaml` (or `$AGENTSTORE_CONFIG`), where `<host>` is `opencode` or `zl` if that override block sets the key;
+   - otherwise shared `plugins.agentstore.default_scope`;
+   - otherwise `default_scope` in legacy `$HOME/.mem0/settings.json` (or `$AGENTSTORE_SETTINGS`);
+   - otherwise `project` (the default).
+
+   Extract only the plugin section so credentials in `storage`/`llm`/`embedder` never enter context:
 
    ```bash
-   _S="$HOME/.agentstore/settings.json"
-   [ -f "$_S" ] && grep -o '"default_scope"[[:space:]]*:[[:space:]]*"[a-z]*"' "$_S" | grep -o '[a-z]*"$' | tr -d '"' || echo "project"
+   _CFG="${AGENTSTORE_CONFIG:-$HOME/.agentstore/config.yaml}"
+   [ -f "$_CFG" ] && awk '
+     /^plugins:[[:space:]]*(#.*)?$/ { in_plugins=1; next }
+     in_plugins && /^[^[:space:]#]/ { in_plugins=0 }
+     in_plugins { print }
+   ' "$_CFG"
+   _LEGACY="${AGENTSTORE_SETTINGS:-$HOME/.mem0/settings.json}"
+   [ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
    ```
 
-   If the command prints nothing, the scope is `project` (the default).
+   If the override blocks disagree, report the current host's effective value and mention the other override. Treat a missing or invalid file as having no keys.
 
 2. (Optional) Show how many memories live in the current scope by calling
    `get_memories` with `scope="<current>"`, `page_size=1`, and reading the
@@ -69,26 +85,73 @@ Look at the user's message for a target scope word: `project`, `session`, or
 1. Validate the target is one of `project`, `session`, `global`. If not, show the
    three options and stop.
 
-2. Read the existing settings so you preserve every other key. Use the Read tool
-   on `~/.agentstore/settings.json` (it may not exist yet — treat a missing file as
-   `{}`).
+2. Edit only the plugin block without reading the whole config (it contains
+   credentials). Set `plugins.agentstore.default_scope` to the target. If either
+   `plugins.agentstore.opencode.default_scope` or
+   `plugins.agentstore.zl.default_scope` already exists, update it to the same
+   target as well — otherwise that override would keep winning. If the file or
+   block is missing, add it. This script preserves every other line and comment:
 
-3. Write the file back with the Write tool, keeping ALL existing keys and only
-   setting `"default_scope"` to the target. Pretty-print with 2-space indent and
-   a trailing newline. Do not drop `global_search`, `auto_save`, or any
-   other field that was present.
+   ```bash
+   # Replace "global" with the validated target.
+   TARGET="global" python3 - <<'PY'
+   import os, re
+   from pathlib import Path
 
-   Example resulting file (when other keys already existed):
+   target = os.environ["TARGET"]
+   p = Path(os.environ.get("AGENTSTORE_CONFIG") or Path.home() / ".agentstore" / "config.yaml")
+   lines = p.read_text().splitlines() if p.exists() else []
 
-   ```json
-   {
-     "auto_save": true,
-     "search_limit": 10,
-     "default_scope": "global"
-   }
+   def content(line):
+       s = line.strip()
+       return bool(s) and not s.startswith("#")
+
+   def indent(line):
+       return len(line) - len(line.lstrip(" "))
+
+   def end_of(start, parent):
+       i = start + 1
+       while i < len(lines) and not (content(lines[i]) and indent(lines[i]) <= parent):
+           i += 1
+       return i
+
+   pidx = next((i for i, l in enumerate(lines) if re.match(r"^plugins:\s*(#.*)?$", l)), None)
+   if pidx is None:
+       if lines and lines[-1].strip():
+           lines.append("")
+       lines += ["plugins:", "  agentstore:", f"    default_scope: {target}"]
+   else:
+       aidx = next((i for i in range(pidx + 1, end_of(pidx, 0))
+                    if re.match(r"^  agentstore:\s*(#.*)?$", lines[i])), None)
+       if aidx is None:
+           lines[pidx + 1:pidx + 1] = ["  agentstore:", f"    default_scope: {target}"]
+       else:
+           found = False
+           for i in range(aidx + 1, end_of(aidx, 2)):
+               m = re.match(r"^(    default_scope:\s*)([^#]*?)(\s*#.*)?$", lines[i])
+               if m:
+                   lines[i] = m.group(1) + target + (m.group(3) or "")
+                   found = True
+           if not found:
+               lines.insert(aidx + 1, f"    default_scope: {target}")
+           for i in range(aidx + 1, len(lines)):
+               if content(lines[i]) and indent(lines[i]) <= 2:
+                   break
+               if re.match(r"^    (opencode|zl):\s*(#.*)?$", lines[i]):
+                   for j in range(i + 1, end_of(i, 4)):
+                       m = re.match(r"^(      default_scope:\s*)([^#]*?)(\s*#.*)?$", lines[j])
+                       if m:
+                           lines[j] = m.group(1) + target + (m.group(3) or "")
+   p.parent.mkdir(parents=True, exist_ok=True)
+   p.write_text("\n".join(lines) + ("\n" if lines else ""))
+   PY
    ```
 
-4. Confirm:
+   Do not rewrite the whole config file from JSON or drop fields such as
+   `global_search`, `capture_every`, or unrelated sections. Leave the legacy
+   `~/.mem0/settings.json` untouched; the YAML value takes precedence.
+
+3. Confirm:
 
    ```
    Default memory scope changed: <old> -> <new>
@@ -108,6 +171,8 @@ Look at the user's message for a target scope word: `project`, `session`, or
 
 - This only changes the **default**. Any memory tool call can still pass an
   explicit `scope` to override it for that one call.
+- Effective precedence is host override > shared `plugins.agentstore` > legacy
+  `~/.mem0/settings.json` > built-in default (`project`).
 - `delete_all_memories` deliberately ignores the default scope: deleting
   user-wide always requires an explicit `scope="global"`, so changing the
   default can never turn a routine cleanup into a cross-project wipe.

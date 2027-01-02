@@ -82,8 +82,11 @@ class Artifact(BaseModel):
     content: str | None = Field(None, description="Text content (small artifacts stored directly)")
     s3_path: str | None = Field(None, description="S3 storage path (large artifacts stored in object storage)")
     size_bytes: int | None = None
+    filename: str | None = Field(None, description="Original file name")
     description: str | None = None
+    tags: list[str] = Field(default_factory=list, description="Artifact tags")
     created_at: float = Field(default_factory=lambda: datetime.now(UTC).timestamp())
+    updated_at: float = Field(default_factory=lambda: datetime.now(UTC).timestamp())
 
 
 # ==============================================================================
@@ -166,7 +169,17 @@ class SaveArtifactRequest(BaseModel):
     type: str = Field("text", description="Artifact type")
     session_id: str = Field(description="Session ID")
     user_id: str = Field(description="User ID")
+    filename: str | None = Field(None, description="Original file name")
     description: str | None = None
+    tags: list[str] = Field(default_factory=list, description="Artifact tags")
+
+
+class UpdateArtifactRequest(BaseModel):
+    """Partially update artifact metadata (only supplied fields are changed)"""
+
+    filename: str | None = Field(None, description="Original file name")
+    description: str | None = None
+    tags: list[str] | None = Field(None, description="Artifact tags (null clears tags)")
 
 
 class ImportKnowledgeRequest(BaseModel):

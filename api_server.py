@@ -22,7 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from agentstore.llm_client import AgentStoreConfig  # noqa: E402
@@ -33,6 +33,7 @@ from agentstore.models import (
     ImportKnowledgeRequest,
     SaveArtifactRequest,
     SearchRequest,
+    UpdateArtifactRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -653,6 +654,8 @@ async def save_artifact(req: SaveArtifactRequest):
         session_id=req.session_id,
         user_id=req.user_id,
         description=req.description,
+        filename=req.filename,
+        tags=req.tags,
     )
     return JSONResponse(artifact.model_dump())
 
@@ -667,10 +670,31 @@ async def get_artifact(artifact_id: str):
     return JSONResponse(artifact)
 
 
-@app.get("/artifacts")
-async def list_artifacts(user_id: str, session_id: str | None = None):
-    """List artifacts (AgentStore extension, filter by user/session)"""
+@app.patch("/artifacts/{artifact_id}")
+async def update_artifact(artifact_id: str, req: UpdateArtifactRequest):
+    """Update artifact metadata (AgentStore extension; content stays immutable)"""
     service = await get_service()
+    updates = req.model_dump(exclude_unset=True)
+    artifact = await service.update_artifact(artifact_id, updates)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    return JSONResponse(artifact)
+
+
+@app.get("/artifacts")
+async def list_artifacts(
+    user_id: str,
+    session_id: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int | None = Query(None, ge=1),
+):
+    """List artifact metadata (AgentStore extension; --size enables pagination)"""
+    service = await get_service()
+    if page_size is not None:
+        result = await service.list_artifacts_page(
+            user_id=user_id, session_id=session_id, page=page, page_size=page_size
+        )
+        return JSONResponse(result)
     items = await service.list_artifacts(user_id=user_id, session_id=session_id)
     return JSONResponse({"artifacts": items, "total": len(items)})
 
@@ -682,6 +706,7 @@ async def upload_artifact(
     user_id: str = Form("default"),
     type: str | None = Form(None),
     description: str | None = Form(None),
+    tags: str | None = Form(None),
 ):
     """Multipart artifact upload (raw bytes streamed directly to S3, no base64, won't fill memory)
 
@@ -696,6 +721,8 @@ async def upload_artifact(
         session_id=session_id,
         user_id=user_id,
         description=description,
+        filename=file.filename,
+        tags=[t.strip() for t in tags.split(",") if t.strip()] if tags else [],
     )
     return JSONResponse(artifact.model_dump())
 

@@ -49,6 +49,7 @@ llm:
 | `sync`          | 否         | OpenCode、zl、Codex 会话备份                |
 | `storage`       | 生产环境是 | 原始会话、知识证据、artifact 和状态对象存储 |
 | `artifacts`     | 否         | 单个 artifact 大小上限                      |
+| `plugins`       | 否         | OpenCode/zl 插件运行时设置（仅插件读取）    |
 | `vector_store`  | 是         | 向量索引后端                                |
 | `env`           | 否         | 注入进程环境变量                            |
 | `llm`           | 是         | mem0 记忆提炼模型                           |
@@ -393,7 +394,42 @@ S3 限额是费用保护而非实时硬熔断：达到上限后自动会话备�
 
 生成开关是 `consolidation.profiles.enabled`，检索注入开关是 `memory.include_profiles`，两者不能互相替代。
 
-## 14. 兼容键与内部生成字段
+## 14. `plugins`
+
+`plugins.agentstore` 是 OpenCode/zl 插件的统一运行时配置，由插件直接读取，API 服务不消费。修改后写入 `~/.agentstore/config.yaml`；YAML 不存在或无法解析时按空配置处理，此时仍会读取旧 `~/.mem0/settings.json` 作为逐键回退。
+
+```yaml
+plugins:
+  agentstore:
+    capture_every: 10
+    global_search: true
+    default_scope: project
+    artifact_capture: true
+    artifact_ignore_paths:
+      - /tmp/opencode
+    opencode: # 仅 OpenCode 宿主覆盖
+      artifact_capture: false
+    zl: # 仅 zl 宿主覆盖
+      capture_every: 5
+```
+
+| 键                                                    | 类型    | 默认值                                                                 | 说明                                                                          |
+| ----------------------------------------------------- | ------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `plugins.agentstore.capture_every`                    | int     | `10`                                                                   | 每缓冲多少个用户消息触发一批自动提炼。                                        |
+| `plugins.agentstore.global_search`                    | bool    | `true`                                                                 | 自动召回是否跨当前用户全部项目；`false` 仅检索当前项目。                      |
+| `plugins.agentstore.default_scope`                    | string  | `project`                                                              | 工具未显式传 `scope` 时的默认范围：`project`、`session` 或 `global`。         |
+| `plugins.agentstore.compaction_min_interval_seconds`  | int     | `1800`                                                                 | 同一会话两次自动 compaction 摘要写入/召回的最小间隔；`0` 禁用节流。           |
+| `plugins.agentstore.auto_recall_min_interval_seconds` | int     | `60`                                                                   | 同一会话两次自动 prompt/resume/错误召回的最小间隔；`0` 禁用节流。             |
+| `plugins.agentstore.artifact_capture`                 | bool    | `true`                                                                 | 是否自动归档项目外文档/图片；显式 `save_artifact` 工具不受影响。              |
+| `plugins.agentstore.artifact_ignore_paths`            | list    | `[]`                                                                   | 自动捕获跳过的路径；支持 `~`，相对路径相对启动/会话目录，按路径边界前缀匹配。 |
+| `plugins.agentstore.artifact_extensions`              | list    | `[md, markdown, pdf, pptx, docx, html, htm, png, jpg, jpeg, txt, svg]` | 覆盖自动捕获的后缀白名单；前导点会去掉并按小写去重。                          |
+| `plugins.agentstore.opencode` / `.zl`                 | mapping | 空                                                                     | 按宿主覆盖上面的标量键；嵌套对象不当作设置值。                                |
+
+合并优先级从低到高为：旧 `~/.mem0/settings.json` 逐键回退 < 共享 `plugins.agentstore` < 宿主覆盖 `plugins.agentstore.opencode`/`.zl`。插件 options（如 `artifactCapture`、`artifactIgnorePaths`、`artifactExtensions`）只针对 artifact 相关项：`artifactCapture: false` 或 `artifact_capture: false` 任一成立即关闭；`artifactExtensions` 优先于 `artifact_extensions`；`artifactIgnorePaths` 与 `artifact_ignore_paths` 取并集。`capture_every`、`default_scope` 和节流项每次操作重新读取；`global_search`、`artifact_capture`、扩展名和忽略路径在插件启动时读取，修改后需重启 OpenCode/zl。
+
+`AGENTSTORE_CONFIG` 可覆盖 `config.yaml` 路径；`AGENTSTORE_SETTINGS` 可覆盖旧配置或测试注入的 JSON 路径。
+
+## 15. 兼容键与内部生成字段
 
 - `sync.opencode_url`：legacy 单 OpenCode target；新配置使用 `sync.targets`。
 - `consolidation.redaction.enabled`：旧脱敏开关；新配置使用顶层 `redaction.enabled`。

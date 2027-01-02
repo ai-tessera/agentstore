@@ -61,11 +61,26 @@ bumping the distiller's prompt version re-distills everything.
 
 ### 2.4 Tuning
 
-- **Batch size**: `{"capture_every": 5}` in `~/.mem0/settings.json` (default 10,
-  applies live — no restart). Leftover buffered messages flush before context
+- **Batch size**: `plugins.agentstore.capture_every` in `~/.agentstore/config.yaml`
+  (default 10, applies live — no restart; legacy `~/.mem0/settings.json` still
+  provides per-key fallback). Leftover buffered messages flush before context
   compaction; on process exit an un-flushed remainder (< N) is lost, and
   consolidation is the backstop.
-- **Automatic-operation throttles**: `{"compaction_min_interval_seconds": 1800, "auto_recall_min_interval_seconds": 60}` in `~/.mem0/settings.json` (defaults shown; `0` disables a throttle). The compaction gate covers pre-compaction `session_state` summary writes (identical summaries are also deduplicated) and compaction-time recall searches; the auto-recall gate covers prompt, resume, and bash-error recall searches. Explicit `add_memory`/`search_memories` are not throttled.
+- **Automatic-operation throttles**: `plugins.agentstore.compaction_min_interval_seconds` (default 1800) and `plugins.agentstore.auto_recall_min_interval_seconds` (default 60); `0` disables a throttle. The compaction gate covers pre-compaction `session_state` summary writes (identical summaries are also deduplicated) and compaction-time recall searches; the auto-recall gate covers prompt, resume, and bash-error recall searches. Explicit `add_memory`/`search_memories` are not throttled.
+- **Artifact auto-capture**: after write/edit tools, files inside the current project
+  only record an `artifact_event` memory, while out-of-project documents/images are
+  archived as artifacts (60-second per-path debounce). Files inside another Git
+  repository are skipped, so editing a sibling repo from this session does not create
+  unexpected artifacts. Set `artifact_capture: false` under `plugins.agentstore`
+  in `config.yaml` to disable auto-capture (the explicit `save_artifact` tool
+  still works), or set `artifact_ignore_paths: ["/tmp/opencode", "~/scratch"]`
+  to ignore paths (path-boundary prefix match, `~` expansion, relative paths
+  resolved against the launch/session directory); restart OpenCode/zl after changing. Plugin
+  options can further adjust artifact behavior: `artifactCapture: false` or config
+  `artifact_capture: false` disables capture, `artifactIgnorePaths` is unioned
+  with the config list, and `artifactExtensions` overrides the config extension
+  list. Legacy `~/.mem0/settings.json` remains a per-key fallback, and
+  `plugins.agentstore.opencode` / `.zl` allow per-host overrides.
 - **Disable the idle loop**: `consolidation.auto: false` in `config.yaml`, then
   `agentstore consolidate trigger` manually when you want a round.
 - **Session backup cadence**: sync writes per-message deltas while a session is
@@ -225,7 +240,7 @@ Infer-mode writes get 1–3 topic tags auto-suggested per batch (LLM, best-effor
 vocabulary); manual tags via `--tags` / `mem tag` always win — auto-suggestions merge in, never
 overwrite. Verbatim writes stay untagged unless `--tags` is given.
 
-With OpenCode connected you rarely `add` manually — the plugin buffers user messages and distills the whole batch every `capture_every` messages (default 10; set in `~/.mem0/settings.json`, e.g. `{"capture_every": 5}`), flushing any remainder before context compaction.
+With OpenCode connected you rarely `add` manually — the plugin buffers user messages and distills the whole batch every `plugins.agentstore.capture_every` messages (default 10; for example set `capture_every: 5` in `config.yaml`), flushing any remainder before context compaction.
 
 > Writing the exact same text twice never duplicates: the service sweeps exact-hash
 > duplicates after every write (keeps the earliest, prints `dedup: cleaned N duplicates`),
@@ -338,10 +353,11 @@ agentstore session delete <id> --yes      # skip confirmation
 ### 4.5 Artifacts (art)
 
 ```bash
-agentstore art save ./report.pdf --desc "Q3 report"
+agentstore art save ./report.pdf --desc "Q3 report" --tags "report,q3"
 # ✅ Artifact saved: art-a1b2c3d4 (1.2MB)
 #    file:///…/artifacts/default/cli/art-a1b2c3d4.pdf
-agentstore art list
+agentstore art list --size 20 --page 1                  # metadata only, paginated
+agentstore art update art-a1b2c3d4 --desc "Q3 final" --tags "report,final"
 agentstore art get art-a1b2c3d4 -o /tmp/report.pdf   # downloads raw bytes via /content endpoint
 agentstore art delete art-a1b2c3d4                    # explicit delete (does not cascade with session deletion)
 ```
@@ -760,7 +776,7 @@ agentstore setup --write [--port auto|--port <p>] [--prefetch]
 agentstore mem add|search|list|get|delete|clear|tag
 agentstore import docs <path> [--infer] [--write] | knowledge list|get
 agentstore import opencode -d <project-dir>|--all-projects [--write]
-agentstore art save|get|list|delete
+agentstore art save|get|list|update|delete
 # sessions
 agentstore backup                              # back up sessions to S3 (all projects with directory: auto)
 agentstore session list [--all] | show|replay|delete <id> [--truncate N]
@@ -806,6 +822,20 @@ storage:
 
 artifacts:
   max_size_mb: 5120 # per-artifact MiB limit; 5120 MiB = S3 single-PUT hard cap; oversized writes are rejected
+
+plugins:
+  agentstore:
+    capture_every: 10
+    global_search: true
+    default_scope: project
+    compaction_min_interval_seconds: 1800
+    auto_recall_min_interval_seconds: 60
+    artifact_capture: true
+    artifact_ignore_paths: []
+    # opencode:       # OpenCode-only overrides
+    #   artifact_capture: false
+    # zl:             # zl-only overrides
+    #   capture_every: 5
 
 vector_store:
   provider: lancedb_s3

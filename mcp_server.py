@@ -173,7 +173,15 @@ async def get_all_memories(user_id: str) -> str:
 
 
 @server.tool(description="Save Agent-produced artifacts (code/docs/images etc.) to AgentStore object storage.")
-async def save_artifact(content: str, type: str, session_id: str, user_id: str, description: str = None) -> str:
+async def save_artifact(
+    content: str,
+    type: str,
+    session_id: str,
+    user_id: str,
+    description: str = None,
+    filename: str = None,
+    tags: list[str] = None,
+) -> str:
     """Save artifact"""
     service = await get_service()
     artifact = await service.save_artifact(
@@ -182,6 +190,8 @@ async def save_artifact(content: str, type: str, session_id: str, user_id: str, 
         session_id=session_id,
         user_id=user_id,
         description=description,
+        filename=filename,
+        tags=tags,
     )
     return f"Artifact saved: {artifact.artifact_id} → {artifact.s3_path}"
 
@@ -237,7 +247,7 @@ async def list_artifacts(user_id: str, session_id: str = None) -> str:
         scope = f"Session {session_id}" if session_id else f"User {user_id}"
         return f"{scope} has no artifacts."
     scope = f"Session {session_id}" if session_id else f"User {user_id}"
-    lines = [f"- {a['artifact_id']}.{a['type']} ({a.get('s3_key', '')})" for a in artifacts]
+    lines = [f"- {a['artifact_id']}.{a['type']} ({a.get('filename') or '-'}; {a.get('s3_key', '')})" for a in artifacts]
     return f"{scope} has {len(artifacts)} artifacts:\n" + "\n".join(lines)
 
 

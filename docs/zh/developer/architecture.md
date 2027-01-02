@@ -103,7 +103,7 @@ flowchart LR
 - **自动捕获内部机制**（`plugins/opencode/opencode-mem0.ts`）：
   `extractUserText` 保留非合成文本部分，`<10` 个字符的会被跳过；
   `flushCapture` 在缓冲区达到 `loadCaptureEvery()`
-  （`~/.mem0/settings.json` 的 `capture_every`，默认 10，每次检查都重新读取）时触发，
+  （`config.yaml` 的 `plugins.agentstore.capture_every`，默认 10，每次检查都重新读取；旧 `~/.mem0/settings.json` 回退）时触发，
   以及在 `experimental.session.compacting` 时触发（记录 `flush_reason`）；发送即忘、
   静默捕获异常——服务宕机永不阻塞对话。
 - **再蒸馏**：`_pending_sessions` 比较会话 `updated` 时间戳
@@ -188,7 +188,7 @@ mem0 引擎之上的统一门面：
 - **Mem0 v3 兼容子集**：`POST /v3/memories/{,/add/,/search/}`、`GET/PUT/DELETE /v1/memories/{id}`、`DELETE /v1/memories/`（用户全量，或按 `app_id`/`run_id`/`agent_id` 限定）、`/v1/memories/{id}/history/`、`/v1/entities/`、`/v1/ping/`、`/v1/event/{event_id}/`（异步回执）。
 - **会话**：`GET /sessions`、`/sessions/{sid}`（recall→sessions 回退）、`DELETE /sessions/{sid}`（级联：记忆/对象/游标）、`/sessions/{sid}/episodes`、`POST /sessions/{sid}/messages`（导入器路径；可选 `session_created_at`/`session_updated_at` 携带源端真实时间，使导入时间不被记为会话创建时间）。
 - **备份**：`POST /backups`（CLI 以 `agentstore backup` 暴露）、`GET /backups`、`GET /backups/{sid}`；恢复：`POST /sessions/restore`（带 projectID 匹配/路径重映射/消息数保护）。
-- **知识/产物**：`POST /knowledge/docs`、`GET /knowledge/docs{,/content}`；`POST /artifacts{,/upload}`、`GET /artifacts{,/{id},/{id}/content}`、`DELETE /artifacts/{id}`（O(1) `_index` 指针解析；multipart 直传 S3，无 base64 膨胀；删除不级联）。
+- **知识/产物**：`POST /knowledge/docs`、`GET /knowledge/docs{,/content}`；`POST /artifacts{,/upload}`、`GET /artifacts{,/{id},/{id}/content}`、`PATCH /artifacts/{id}`、`DELETE /artifacts/{id}`（O(1) `_index` 指针解析；multipart 直传 S3，无 base64 膨胀；删除不级联）。
 - **治理**：`GET /consolidate/status`（带实时进度）、`POST /consolidate/trigger`（异步触发）、`POST /consolidate/retry`、`POST /consolidate/gc`、`GET /tasks/active`、`GET /health`、`GET /usage`。
 - MCP 挂载于 `/mcp`（streamable HTTP）；上游错误变为 502+JSON（绝无裸 500）；迁移闸门返回 409。
 
@@ -204,7 +204,7 @@ mem0 引擎之上的统一门面：
 
 ### 3.12 OpenCode 插件（`plugins/opencode/opencode-mem0.ts`，TypeScript）
 
-- **捕获**：`chat.message` 钩子缓冲每条用户消息，并每隔 `capture_every` 条消息（默认 10，`~/.mem0/settings.json`；发送即忘，失败时静默）提交累积的批次用于蒸馏；剩余缓冲在 `experimental.session.compacting` 时刷新；`tool.execute.after` 为项目内写入记录产物事件，否则保存产物副本；`tool.execute.before` 阻止对 MEMORY.md 的写入。压缩侧摘要写入与召回搜索按会话节流（`compaction_min_interval_seconds`，默认 1800；相同摘要去重）；自动消息/resume/错误召回按会话节流（`auto_recall_min_interval_seconds`，默认 60）。显式记忆工具调用不受这些自动操作闸门限制。
+- **捕获**：`chat.message` 钩子缓冲每条用户消息，并每隔 `capture_every` 条消息（默认 10，`config.yaml` 的 `plugins.agentstore`；发送即忘，失败时静默）提交累积的批次用于蒸馏；剩余缓冲在 `experimental.session.compacting` 时刷新；`tool.execute.after` 为项目内写入记录产物事件，否则仅对项目外、非 Git 仓库且命中扩展名白名单的文件保存产物副本（忽略路径跳过）；`tool.execute.before` 阻止对 MEMORY.md 的写入。压缩侧摘要写入与召回搜索按会话节流（`compaction_min_interval_seconds`，默认 1800；相同摘要去重）；自动消息/resume/错误召回按会话节流（`auto_recall_min_interval_seconds`，默认 60）。显式记忆工具调用不受这些自动操作闸门限制。
 - **注入**：首消息系统上下文（记忆数、top 记忆、三种规则前缀、中断任务、范围指引）；transform 钩子是幂等的。
 - **健壮性**：服务不可达时静默降级；端口解析 `$AGENTSTORE_URL` > 端口文件 > 8080。
 - 无需 `MEM0_API_KEY`（自托管语义；回退到 `agentstore-local` 占位符）。

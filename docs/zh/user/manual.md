@@ -57,8 +57,9 @@ flowchart LR
 
 ### 2.4 调优
 
-- **批大小**：`~/.mem0/settings.json` 中的 `{"capture_every": 5}`（默认 10，实时生效 —— 无需重启）。剩余的缓冲消息会在上下文压缩前冲刷；进程退出时未冲刷的余量（< N 条）会丢失，整合是兜底手段。
-- **自动操作节流**：`~/.mem0/settings.json` 中的 `{"compaction_min_interval_seconds": 1800, "auto_recall_min_interval_seconds": 60}`（默认值；0 表示禁用节流）。compaction 闸门限制压缩前 `session_state` 摘要写入（相同摘要还会去重）以及压缩时召回搜索；自动召回闸门限制普通消息、resume 和 bash 错误召回搜索。显式 `add_memory`/`search_memories` 不受节流影响。
+- **批大小**：`~/.agentstore/config.yaml` 的 `plugins.agentstore.capture_every`（默认 10，实时生效 —— 无需重启；旧 `~/.mem0/settings.json` 仍逐键回退）。剩余的缓冲消息会在上下文压缩前冲刷；进程退出时未冲刷的余量（< N 条）会丢失，整合是兜底手段。
+- **自动操作节流**：`plugins.agentstore.compaction_min_interval_seconds`（默认 1800）与 `plugins.agentstore.auto_recall_min_interval_seconds`（默认 60），0 表示禁用节流。compaction 闸门限制压缩前 `session_state` 摘要写入（相同摘要还会去重）以及压缩时召回搜索；自动召回闸门限制普通消息、resume 和 bash 错误召回搜索。显式 `add_memory`/`search_memories` 不受节流影响。
+- **artifact 自动捕获**：插件在写文件工具完成后，项目内文件只记录 `artifact_event` 记忆；项目外的文档/图片默认自动归档为 artifact（同路径 60 秒防抖）。位于其他 Git 仓库内的文件不再自动捕获，避免在 A 仓库会话中编辑 B 仓库文件产生大量 artifact。可在 `config.yaml` 的 `plugins.agentstore` 中设置 `artifact_capture: false` 关闭自动捕获（显式 `save_artifact` 工具仍可用），或设置 `artifact_ignore_paths: ["/tmp/opencode", "~/scratch"]` 忽略指定路径（按路径边界前缀匹配、`~` 展开、相对路径相对启动/会话目录）；修改后需重启 OpenCode/zl。插件 options 还可调整 artifact 行为：`artifactCapture: false` 与配置 `artifact_capture: false` 任一成立即关闭，`artifactIgnorePaths` 与配置列表取并集，`artifactExtensions` 覆盖配置的扩展名列表。旧 `~/.mem0/settings.json` 作为逐键回退继续可用；`plugins.agentstore.opencode` / `.zl` 可按宿主覆盖。
 - **关闭空闲循环**：在 `config.yaml` 中设 `consolidation.auto: false`，然后在你想要跑一轮时手动执行 `agentstore consolidate trigger`。
 - **会话备份节奏**：会话活跃期间，同步会逐消息写入增量；只有在静默 `sync.export_quiet_seconds`（默认 120 秒）之后，才会重写完整的会话记录检查点，最迟在 `sync.export_max_staleness_seconds`（默认 1800 秒）之后。设为 `sync.export_quiet_seconds: 0` 可恢复旧版的每次变更全量导出行为。
 - **在记忆写入与 LLM 出口屏蔽凭证**（可选，默认关闭）：`redaction.enabled: true` 会在写入记忆前以及所有 LLM 调用（mem0 提炼、打标、整合）前，把凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）。原始会话与知识源证据对象仍保持逐字，确保 refs 与回放精确可追溯。旧的 `consolidation.redaction.enabled` 仍然兼容。
@@ -178,7 +179,7 @@ agentstore mem delete <id>
 
 **标签**：记忆带有一个系统 `type`（memory/knowledge/episode/rule/task）以及自由形式的 `tags[]`。推断模式的写入会按批次自动推荐 1–3 个主题标签（由 LLM 完成，基于共享词表尽力而为）；通过 `--tags` / `mem tag` 手动设置的标签始终优先 —— 自动推荐会合并进来，绝不覆盖。逐字（verbatim）写入除非给出 `--tags`，否则不带标签。
 
-接入 OpenCode 后你很少需要手动 `add` —— 插件会缓冲用户消息，并每隔 `capture_every` 条消息（默认 10；在 `~/.mem0/settings.json` 中设置，例如 `{"capture_every": 5}`）提炼整批，并在上下文压缩前冲刷任何余量。
+接入 OpenCode 后你很少需要手动 `add` —— 插件会缓冲用户消息，并每隔 `plugins.agentstore.capture_every` 条消息（默认 10；例如在 `config.yaml` 中设为 `capture_every: 5`）提炼整批，并在上下文压缩前冲刷任何余量。
 
 > 写入完全相同的文本绝不会产生重复：服务在每次写入后都会清扫精确哈希重复项（保留最早的一条，打印 `dedup: cleaned N duplicates`），搜索结果同样按内容哈希去重。
 
@@ -256,10 +257,11 @@ agentstore session delete <id> --yes      # skip confirmation
 ### 4.5 产物（art）
 
 ```bash
-agentstore art save ./report.pdf --desc "Q3 report"
+agentstore art save ./report.pdf --desc "Q3 report" --tags "report,q3"
 # ✅ Artifact saved: art-a1b2c3d4 (1.2MB)
 #    file:///…/artifacts/default/cli/art-a1b2c3d4.pdf
-agentstore art list
+agentstore art list --size 20 --page 1                  # 仅列元数据，支持分页
+agentstore art update art-a1b2c3d4 --desc "Q3 final" --tags "report,final"
 agentstore art get art-a1b2c3d4 -o /tmp/report.pdf   # downloads raw bytes via /content endpoint
 agentstore art delete art-a1b2c3d4                    # explicit delete (does not cascade with session deletion)
 ```
@@ -596,7 +598,7 @@ agentstore setup --write [--port auto|--port <p>] [--prefetch]
 agentstore mem add|search|list|get|delete|clear|tag
 agentstore import docs <path> [--infer] [--write] | knowledge list|get
 agentstore import opencode -d <project-dir>|--all-projects [--write]
-agentstore art save|get|list|delete
+agentstore art save|get|list|update|delete
 # sessions
 agentstore backup                              # back up sessions to S3 (all projects with directory: auto)
 agentstore session list [--all] | show|replay|delete <id> [--truncate N]
@@ -641,6 +643,20 @@ storage:
 
 artifacts:
   max_size_mb: 5120 # 单个 artifact 的 MiB 上限；5120 MiB = S3 单次 PUT 硬上限；超限写入会被拒绝
+
+plugins:
+  agentstore:
+    capture_every: 10
+    global_search: true
+    default_scope: project
+    compaction_min_interval_seconds: 1800
+    auto_recall_min_interval_seconds: 60
+    artifact_capture: true
+    artifact_ignore_paths: []
+    # opencode:       # 仅 OpenCode 宿主覆盖
+    #   artifact_capture: false
+    # zl:             # 仅 zl 宿主覆盖
+    #   capture_every: 5
 
 vector_store:
   provider: lancedb_s3

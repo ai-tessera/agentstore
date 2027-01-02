@@ -12,9 +12,18 @@ import type { Plugin } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
 import { MemoryClient } from "mem0ai";
 import { userInfo } from "os";
-import { basename, resolve, dirname } from "path";
+import { basename, resolve, dirname, sep } from "path";
 import { randomBytes } from "crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, readdirSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  unlinkSync,
+  readdirSync,
+  realpathSync,
+} from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { createHash } from "crypto";
@@ -31,6 +40,7 @@ import { resolveApiKey } from "./api-key";
 import { createMemoryLifecycle } from "./core/lifecycle.ts";
 import { readPortFile, extractMemories, formatMemLine, extractUserText } from "./core/entry-utils.ts";
 import { SEARCH_QUERY_DESCRIPTION, SEARCH_TOOL_DESCRIPTION } from "./core/prompts.ts";
+import { loadPluginSettings, type PluginSettings } from "./plugin-config";
 
 async function getUserId(): Promise<string> {
   if (process.env.MEM0_USER_ID) return process.env.MEM0_USER_ID;
@@ -73,22 +83,18 @@ function generateSessionId(): string {
   return `ses_${ts}_${rnd}`;
 }
 
-/** Read & parse `~/.mem0/settings.json`, returning {} when missing/invalid.
- *  AGENTSTORE_SETTINGS env var overrides the path (for test injection). */
-function loadSettings(): Record<string, unknown> {
-  try {
-    const settingsPath = process.env.AGENTSTORE_SETTINGS ?? join(homedir(), ".mem0", "settings.json");
-    if (!existsSync(settingsPath)) return {};
-    return JSON.parse(readFileSync(settingsPath, "utf8"));
-  } catch {}
-  return {};
+/** Read plugin settings from `~/.agentstore/config.yaml` (`plugins.agentstore`,
+ *  with host overrides) and fall back per-key to legacy `~/.mem0/settings.json`.
+ *  `AGENTSTORE_CONFIG` / `AGENTSTORE_SETTINGS` override their paths (tests). */
+function loadSettings(): PluginSettings {
+  return loadPluginSettings(AGENT_SOURCE);
 }
 
 function loadGlobalSearch(): boolean {
   // AgentStore fork: personal memory recalls globally at the user dimension by default
   // (cross-project/cross-device), consistent with the "single personal memory store"
   // positioning; writes still carry app_id metadata for project filtering.
-  // Can be explicitly disabled via global_search:false in ~/.mem0/settings.json.
+  // Can be explicitly disabled via global_search:false in plugins.agentstore configuration.
   return loadSettings().global_search !== false;
 }
 
@@ -127,6 +133,78 @@ function loadCompactionMinIntervalMs(): number {
  */
 function loadAutoRecallMinIntervalMs(): number {
   return loadNonNegativeSetting("auto_recall_min_interval_seconds", 60) * 1000;
+}
+
+const DEFAULT_ARTIFACT_EXTENSIONS = [
+  "md",
+  "markdown",
+  "pdf",
+  "pptx",
+  "docx",
+  "html",
+  "htm",
+  "png",
+  "jpg",
+  "jpeg",
+  "txt",
+  "svg",
+];
+
+function isPathWithin(candidate: string, root: string): boolean {
+  if (candidate === root) return true;
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return candidate.startsWith(prefix);
+}
+
+function canonicalizePath(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch {}
+  try {
+    return join(realpathSync(dirname(abs)), basename(abs));
+  } catch {}
+  return abs;
+}
+
+function findGitRoot(filePath: string): string | null {
+  let dir = dirname(canonicalizePath(filePath));
+  while (true) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function asList(raw: unknown): unknown[] {
+  return Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+}
+
+function normalizeArtifactExtensions(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const out: string[] = [];
+  for (const item of asList(raw)) {
+    if (typeof item !== "string") continue;
+    const ext = item.trim().replace(/^\./, "").toLowerCase();
+    if (ext && !out.includes(ext)) out.push(ext);
+  }
+  return out;
+}
+
+function normalizeArtifactIgnorePaths(raw: unknown, baseDir: string): string[] {
+  const values = asList(raw);
+  const out: string[] = [];
+  const home = process.env.HOME || process.env.USERPROFILE || homedir();
+  for (const item of values) {
+    if (typeof item !== "string") continue;
+    let value = item.trim();
+    if (!value) continue;
+    if (value === "~") value = home;
+    else if (value.startsWith("~/")) value = join(home, value.slice(2));
+    out.push(canonicalizePath(resolve(baseDir, value)));
+  }
+  return out;
 }
 
 /**
@@ -319,32 +397,28 @@ const AgentStorePlugin: Plugin = async (ctx, options) => {
   const lifecycle = createMemoryLifecycle();
   lifecycle.beginSession();
 
-  // Artifact auto-capture (p3-s4 decision 2 heuristic, tunable via options)
-  const artifactCapture = (options as any)?.artifactCapture !== false;
-  const artifactExts: Set<string> = new Set(
-    (options as any)?.artifactExtensions ?? [
-      "md",
-      "markdown",
-      "pdf",
-      "pptx",
-      "docx",
-      "html",
-      "htm",
-      "png",
-      "jpg",
-      "jpeg",
-      "txt",
-      "svg",
-    ],
+  const projectRoot = resolve((ctx as any).worktree || (ctx as any).directory || "");
+  const canonicalProjectRoot = canonicalizePath(projectRoot);
+  // Relative ignore paths use the launch/session directory; outside Git, ctx.worktree can be "/".
+  const sessionDir = resolve((ctx as any).directory || (ctx as any).worktree || "");
+
+  // Artifact auto-capture (p3-s4 decision 2 heuristic, tunable via plugin options or plugins.agentstore config)
+  const artifactSettings = loadSettings();
+  const artifactCapture = (options as any)?.artifactCapture !== false && artifactSettings.artifact_capture !== false;
+  const configuredArtifactExts =
+    normalizeArtifactExtensions((options as any)?.artifactExtensions) ??
+    normalizeArtifactExtensions(artifactSettings.artifact_extensions);
+  const artifactExts: Set<string> = new Set(configuredArtifactExts ?? DEFAULT_ARTIFACT_EXTENSIONS);
+  const artifactIgnorePaths = normalizeArtifactIgnorePaths(
+    [...asList((options as any)?.artifactIgnorePaths), ...asList(artifactSettings.artifact_ignore_paths)],
+    sessionDir,
   );
   const _BINARY_EXTS = new Set(["pdf", "pptx", "docx", "png", "jpg", "jpeg", "gif", "webp"]);
-  const projectRoot = resolve((ctx as any).worktree || (ctx as any).directory || "");
   // Checkpoint card scene shares its source with session records (F7/#21): OpenCode
   // session info.directory records the launch cwd; outside a git directory ctx.worktree
   // resolves to "/", causing scene mismatch and injection misses.
-  // Independent variable — does not change projectRoot (artifact capture still judges
+  // sessionDir is independent of projectRoot (artifact capture still judges
   // in/out-of-project by worktree).
-  const sessionDir = resolve((ctx as any).directory || (ctx as any).worktree || "");
   const artifactSavedAt = new Map<string, number>();
 
   // Artifact capture logging (failures visible, no longer silent): written to the OpenCode app log for user troubleshooting
@@ -890,6 +964,7 @@ Identity context (resolved at plugin startup):
                 type,
                 session_id: session,
                 user_id: userId,
+                filename: basename(fp),
                 description: args.description ?? `archived: ${fp}`,
               }),
             });
@@ -1123,10 +1198,12 @@ Identity context (resolved at plugin startup):
       const fp = String(input?.args?.file_path ?? input?.args?.filePath ?? input?.args?.path ?? "");
       if (fp) {
         const absPath = resolve(fp);
-        const insideProject = projectRoot.length > 1 && absPath.startsWith(projectRoot);
+        const canonicalPath = canonicalizePath(absPath);
+        const insideProject = projectRoot.length > 1 && isPathWithin(canonicalPath, canonicalProjectRoot);
+        const ignored = artifactIgnorePaths.some((p) => isPathWithin(canonicalPath, p));
         const ext = absPath.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
 
-        if (insideProject) {
+        if (!ignored && insideProject) {
           // In-project: record only the change event (episode memory, stored verbatim), no content copy
           const title = String(_output?.title ?? input?.title ?? "").slice(0, 120);
           const note = `File ${toolName}: ${absPath}${title ? ` — ${title}` : ""}`;
@@ -1149,8 +1226,10 @@ Identity context (resolved at plugin startup):
               await logArtifact(`In-project event recording failed ${absPath}: ${e?.message ?? e}`, "warn");
             }
           });
-        } else if (artifactExts.has(ext)) {
-          // Out-of-project + document/image types: save as artifact (same-path 60s debounce)
+        } else if (!ignored && !findGitRoot(absPath) && artifactExts.has(ext)) {
+          // Out-of-project non-Git document/image: save as artifact (same-path 60s debounce).
+          // Files inside any Git repository are repo content, not stray documents; skip them
+          // so editing another repo from this session never creates unexpected artifacts.
           // Text goes via content, binary via content_base64 (avoids utf-8 mojibake)
           const now = Date.now();
           if (now - (artifactSavedAt.get(absPath) ?? 0) > 60_000) {
@@ -1192,6 +1271,7 @@ Identity context (resolved at plugin startup):
                     type: ext || "document",
                     session_id: input?.sessionID ?? sessionId,
                     user_id: userId,
+                    filename: basename(absPath),
                     description: `auto-captured artifact: ${absPath}`,
                   }),
                 });

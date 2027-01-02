@@ -58,7 +58,7 @@ agentstore backup && agentstore restore --all          # session backup & restor
 | `agentstore import docs\|opencode\|zl\|codex`             | 知识 / 历史导入（`--all-projects` 自动发现）    |
 | `agentstore knowledge list\|get`                          | 知识清单（`import docs` 的读侧）                |
 | `agentstore backup` · `restore <id>\|--all`               | 会话备份与跨设备恢复                            |
-| `agentstore art save\|get\|list\|delete`                  | 产物托管                                        |
+| `agentstore art save\|get\|list\|update\|delete`          | 产物托管                                        |
 | `agentstore consolidate status\|trigger\|retry`           | 情节/规则/任务提炼                              |
 | `agentstore migrate vectors\|verify\|reembed`             | 向量后端迁移、校验与原位重新嵌入                |
 | `agentstore storage cleanup [--target vectors] [--force]` | 预估/清理 LanceDB 旧版本与未验证 S3 文件        |
