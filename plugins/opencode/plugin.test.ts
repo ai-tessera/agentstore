@@ -5,7 +5,7 @@
  * mock OpenCode ctx (app.log + $ shell); AGENTSTORE_URL points at a test host for assertions.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -35,6 +35,7 @@ const originalUrl = process.env.AGENTSTORE_URL;
 const originalHome = process.env.HOME;
 const originalSettings = process.env.AGENTSTORE_SETTINGS;
 const originalConfig = process.env.AGENTSTORE_CONFIG;
+const originalAppId = process.env.MEM0_APP_ID;
 
 type Captured = { url: string; method: string; body: string };
 
@@ -89,7 +90,7 @@ async function makePlugin(
   process.env.AGENTSTORE_URL = HOST;
   const home = mkdtempSync(join(tmpdir(), "as-plugin-"));
   process.env.HOME = home;
-  // Force buffer persistence into the temp home so tests never collide via ~/.mem0/
+  // Force buffer persistence into the temp home so tests never collide via ~/.agentstore/.mem0/
   if (!opts.settings) opts.settings = {};
   const settingsFile = join(home, "settings.json");
   writeFileSync(settingsFile, JSON.stringify(opts.settings));
@@ -119,6 +120,8 @@ afterEach(async () => {
   else process.env.AGENTSTORE_SETTINGS = originalSettings;
   if (originalConfig === undefined) delete process.env.AGENTSTORE_CONFIG;
   else process.env.AGENTSTORE_CONFIG = originalConfig;
+  if (originalAppId === undefined) delete process.env.MEM0_APP_ID;
+  else process.env.MEM0_APP_ID = originalAppId;
   // Drain any pending async POSTs before the next test to avoid cross-test leaks
   await new Promise((r) => setTimeout(r, 500));
 });
@@ -892,5 +895,45 @@ describe("pure functions", () => {
     mkdirSync(join(dir, ".agentstore"), { recursive: true });
     writeFileSync(join(dir, ".agentstore", "agentstore.port"), "9527");
     expect(readPortFile(dir)).toBe("http://127.0.0.1:9527");
+  });
+});
+
+describe("legacy capture buffer migration", () => {
+  async function makePluginWithoutSettingsOverride() {
+    process.env.AGENTSTORE_URL = HOST;
+    delete process.env.AGENTSTORE_SETTINGS;
+    delete process.env.AGENTSTORE_CONFIG;
+    process.env.MEM0_APP_ID = "legacy-proj";
+    globalThis.fetch = makeFetch([]) as any;
+    await AgentStorePlugin(makeCtx(), {});
+  }
+
+  test("valid legacy buffer is moved to ~/.agentstore/.mem0 and removed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "as-plugin-buffer-"));
+    process.env.HOME = home;
+    const legacyFile = join(home, ".mem0", "capture-buffer-opencode-legacy-proj.json");
+    mkdirSync(join(home, ".mem0"), { recursive: true });
+    writeFileSync(legacyFile, JSON.stringify({ buffers: { ses_legacy: ["pending message"] } }));
+
+    await makePluginWithoutSettingsOverride();
+
+    const newFile = join(home, ".agentstore", ".mem0", "capture-buffer-opencode-legacy-proj.json");
+    expect(existsSync(newFile)).toBe(true);
+    expect(JSON.parse(readFileSync(newFile, "utf8")).buffers).toEqual({ ses_legacy: ["pending message"] });
+    expect(existsSync(legacyFile)).toBe(false);
+  });
+
+  test("corrupt legacy buffer is left in place and not migrated", async () => {
+    const home = mkdtempSync(join(tmpdir(), "as-plugin-buffer-bad-"));
+    process.env.HOME = home;
+    const legacyFile = join(home, ".mem0", "capture-buffer-opencode-legacy-proj.json");
+    const newFile = join(home, ".agentstore", ".mem0", "capture-buffer-opencode-legacy-proj.json");
+    mkdirSync(join(home, ".mem0"), { recursive: true });
+    writeFileSync(legacyFile, "{not valid json");
+
+    await makePluginWithoutSettingsOverride();
+
+    expect(existsSync(legacyFile)).toBe(true);
+    expect(existsSync(newFile)).toBe(false);
   });
 });

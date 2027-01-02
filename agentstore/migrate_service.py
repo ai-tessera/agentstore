@@ -21,6 +21,10 @@ import random
 import time
 
 from .llm_client import AgentStoreConfig
+from .mem0_env import configure_mem0_environment
+
+# Migration may dynamically import mem0 vector stores; bootstrap before any mem0 import.
+configure_mem0_environment()
 
 logger = logging.getLogger(__name__)
 

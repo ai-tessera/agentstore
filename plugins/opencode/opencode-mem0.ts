@@ -40,7 +40,7 @@ import { resolveApiKey } from "./api-key";
 import { createMemoryLifecycle } from "./core/lifecycle.ts";
 import { readPortFile, extractMemories, formatMemLine, extractUserText } from "./core/entry-utils.ts";
 import { SEARCH_QUERY_DESCRIPTION, SEARCH_TOOL_DESCRIPTION } from "./core/prompts.ts";
-import { loadPluginSettings, type PluginSettings } from "./plugin-config";
+import { legacyMem0Dir, loadPluginSettings, pluginStateDir, type PluginSettings } from "./plugin-config";
 
 async function getUserId(): Promise<string> {
   if (process.env.MEM0_USER_ID) return process.env.MEM0_USER_ID;
@@ -84,7 +84,8 @@ function generateSessionId(): string {
 }
 
 /** Read plugin settings from `~/.agentstore/config.yaml` (`plugins.agentstore`,
- *  with host overrides) and fall back per-key to legacy `~/.mem0/settings.json`.
+ *  with host overrides) and fall back per-key to `~/.agentstore/.mem0/settings.json`,
+ *  then legacy `~/.mem0/settings.json`.
  *  `AGENTSTORE_CONFIG` / `AGENTSTORE_SETTINGS` override their paths (tests). */
 function loadSettings(): PluginSettings {
   return loadPluginSettings(AGENT_SOURCE);
@@ -269,15 +270,19 @@ function apiKeyFingerprint(apiKey: string): string {
 }
 
 async function autoSetupCategories(mem0: MemoryClient, apiKey: string): Promise<void> {
-  const stateDir = join(homedir(), ".mem0");
+  const stateDir = pluginStateDir();
   const stateFile = join(stateDir, "categories_setup.json");
+  const legacyStateFile = process.env.AGENTSTORE_SETTINGS?.trim()
+    ? null
+    : join(legacyMem0Dir(), "categories_setup.json");
   const keyFp = apiKeyFingerprint(apiKey);
   const catFp = categoriesFingerprint();
 
   let state: Record<string, string> = {};
   try {
-    if (existsSync(stateFile)) {
-      state = JSON.parse(readFileSync(stateFile, "utf8"));
+    const readFile = existsSync(stateFile) ? stateFile : legacyStateFile;
+    if (readFile && existsSync(readFile)) {
+      state = JSON.parse(readFileSync(readFile, "utf8"));
     }
   } catch {}
 
@@ -437,30 +442,34 @@ const AgentStorePlugin: Plugin = async (ctx, options) => {
   // AgentStore fork: per-session auto-capture buffer with disk persistence.
   // Messages accumulate per session (Map<sid, entries[]>), each bucket flushes
   // independently when it reaches capture_every. The entire map is atomically
-  // persisted to ~/.mem0/ after every change so process restarts resume cleanly.
+  // persisted to ~/.agentstore/.mem0/ after every change so process restarts resume cleanly.
   // Follow AGENTSTORE_SETTINGS for test injection, same as loadSettings.
-  const bufferDir = (() => {
-    const sp = process.env.AGENTSTORE_SETTINGS;
-    return sp ? dirname(sp) : join(homedir(), ".mem0");
-  })();
-  const bufferFile = join(
-    bufferDir,
-    `capture-buffer-${AGENT_SOURCE}-${appId.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64)}.json`,
-  );
+  const bufferDir = pluginStateDir();
+  const bufferName = `capture-buffer-${AGENT_SOURCE}-${appId.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64)}.json`;
+  const bufferFile = join(bufferDir, bufferName);
+  const legacyBufferFile = process.env.AGENTSTORE_SETTINGS?.trim() ? null : join(legacyMem0Dir(), bufferName);
+  let legacyBufferLoaded = false;
 
   function loadCaptureBuffers(): Map<string, string[]> {
     try {
-      if (!existsSync(bufferFile)) return new Map();
-      const raw = JSON.parse(readFileSync(bufferFile, "utf8"));
+      let readFile = bufferFile;
+      let fromLegacy = false;
+      if (!existsSync(readFile) && legacyBufferFile && existsSync(legacyBufferFile)) {
+        readFile = legacyBufferFile;
+        fromLegacy = true;
+      }
+      if (!existsSync(readFile)) return new Map();
+      const raw = JSON.parse(readFileSync(readFile, "utf8"));
+      if (!raw?.buffers || typeof raw.buffers !== "object") return new Map();
       const map = new Map<string, string[]>();
-      if (raw?.buffers && typeof raw.buffers === "object") {
-        for (const [sid, entries] of Object.entries(raw.buffers)) {
-          if (Array.isArray(entries)) {
-            const texts = entries.filter((e): e is string => typeof e === "string");
-            if (texts.length > 0) map.set(sid, texts);
-          }
+      for (const [sid, entries] of Object.entries(raw.buffers)) {
+        if (Array.isArray(entries)) {
+          const texts = entries.filter((e): e is string => typeof e === "string");
+          if (texts.length > 0) map.set(sid, texts);
         }
       }
+      // Only migrate/delete the legacy file after it parsed into a valid buffer shape.
+      if (fromLegacy) legacyBufferLoaded = true;
       return map;
     } catch {
       return new Map();
@@ -487,10 +496,17 @@ const AgentStorePlugin: Plugin = async (ctx, options) => {
           unlinkSync(bufferFile);
         } catch {}
       }
+      if (legacyBufferLoaded && legacyBufferFile) {
+        try {
+          unlinkSync(legacyBufferFile);
+        } catch {}
+        legacyBufferLoaded = false;
+      }
     } catch {}
   }
 
   const captureBuffers = loadCaptureBuffers();
+  if (legacyBufferLoaded) persistCaptureBuffers();
 
   // Per-session compaction throttle/dedupe state. Bounded by the number of sessions
   // seen by this process; entries are tiny. A repeated compaction with identical

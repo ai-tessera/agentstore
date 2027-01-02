@@ -57,12 +57,18 @@ flowchart LR
 
 ### 2.4 调优
 
-- **批大小**：`~/.agentstore/config.yaml` 的 `plugins.agentstore.capture_every`（默认 10，实时生效 —— 无需重启；旧 `~/.mem0/settings.json` 仍逐键回退）。剩余的缓冲消息会在上下文压缩前冲刷；进程退出时未冲刷的余量（< N 条）会丢失，整合是兜底手段。
+- **批大小**：`~/.agentstore/config.yaml` 的 `plugins.agentstore.capture_every`（默认 10，实时生效 —— 无需重启；`~/.agentstore/.mem0/settings.json` 与旧 `~/.mem0/settings.json` 仍逐键回退）。剩余的缓冲消息会在上下文压缩前冲刷；进程退出时未冲刷的余量（< N 条）会丢失，整合是兜底手段。
 - **自动操作节流**：`plugins.agentstore.compaction_min_interval_seconds`（默认 1800）与 `plugins.agentstore.auto_recall_min_interval_seconds`（默认 60），0 表示禁用节流。compaction 闸门限制压缩前 `session_state` 摘要写入（相同摘要还会去重）以及压缩时召回搜索；自动召回闸门限制普通消息、resume 和 bash 错误召回搜索。显式 `add_memory`/`search_memories` 不受节流影响。
-- **artifact 自动捕获**：插件在写文件工具完成后，项目内文件只记录 `artifact_event` 记忆；项目外的文档/图片默认自动归档为 artifact（同路径 60 秒防抖）。位于其他 Git 仓库内的文件不再自动捕获，避免在 A 仓库会话中编辑 B 仓库文件产生大量 artifact。可在 `config.yaml` 的 `plugins.agentstore` 中设置 `artifact_capture: false` 关闭自动捕获（显式 `save_artifact` 工具仍可用），或设置 `artifact_ignore_paths: ["/tmp/opencode", "~/scratch"]` 忽略指定路径（按路径边界前缀匹配、`~` 展开、相对路径相对启动/会话目录）；修改后需重启 OpenCode/zl。插件 options 还可调整 artifact 行为：`artifactCapture: false` 与配置 `artifact_capture: false` 任一成立即关闭，`artifactIgnorePaths` 与配置列表取并集，`artifactExtensions` 覆盖配置的扩展名列表。旧 `~/.mem0/settings.json` 作为逐键回退继续可用；`plugins.agentstore.opencode` / `.zl` 可按宿主覆盖。
+- **artifact 自动捕获**：插件在写文件工具完成后，项目内文件只记录 `artifact_event` 记忆；项目外的文档/图片默认自动归档为 artifact（同路径 60 秒防抖）。位于其他 Git 仓库内的文件不再自动捕获，避免在 A 仓库会话中编辑 B 仓库文件产生大量 artifact。可在 `config.yaml` 的 `plugins.agentstore` 中设置 `artifact_capture: false` 关闭自动捕获（显式 `save_artifact` 工具仍可用），或设置 `artifact_ignore_paths: ["/tmp/opencode", "~/scratch"]` 忽略指定路径（按路径边界前缀匹配、`~` 展开、相对路径相对启动/会话目录）；修改后需重启 OpenCode/zl。插件 options 还可调整 artifact 行为：`artifactCapture: false` 与配置 `artifact_capture: false` 任一成立即关闭，`artifactIgnorePaths` 与配置列表取并集，`artifactExtensions` 覆盖配置的扩展名列表。`~/.agentstore/.mem0/settings.json` 与旧 `~/.mem0/settings.json` 作为逐键回退继续可用；`plugins.agentstore.opencode` / `.zl` 可按宿主覆盖。
 - **关闭空闲循环**：在 `config.yaml` 中设 `consolidation.auto: false`，然后在你想要跑一轮时手动执行 `agentstore consolidate trigger`。
 - **会话备份节奏**：会话活跃期间，同步会逐消息写入增量；只有在静默 `sync.export_quiet_seconds`（默认 120 秒）之后，才会重写完整的会话记录检查点，最迟在 `sync.export_max_staleness_seconds`（默认 1800 秒）之后。设为 `sync.export_quiet_seconds: 0` 可恢复旧版的每次变更全量导出行为。
 - **在记忆写入与 LLM 出口屏蔽凭证**（可选，默认关闭）：`redaction.enabled: true` 会在写入记忆前以及所有 LLM 调用（mem0 提炼、打标、整合）前，把凭证替换为带类型的占位符（私钥、URL 凭证、cookie、bearer/JWT、API key、邮箱、长数字、高熵 ID）。原始会话与知识源证据对象仍保持逐字，确保 refs 与回放精确可追溯。旧的 `consolidation.redaction.enabled` 仍然兼容。
+
+### 2.5 本地状态与遥测
+
+- **本地状态位置**：mem0 相关文件统一收拢在 `~/.agentstore/.mem0/`：`history.db`（按节点的审计历史，不是权威记忆数据）、`config.json`（mem0 匿名 ID 等）以及可能的 `migrations_*` 迁移锁目录；插件 JSON 状态（`settings.json`、`capture-buffer-*.json`、`categories_setup.json`）也放在同一目录。这些本地文件都可丢弃，权威数据在对象存储 bucket。旧版遗留的 `~/.mem0/history.db`、`~/.agentstore/history.db` 不会自动迁移；旧 `~/.mem0/settings.json` 与 `categories_setup.json` 仅在需要时作为只读回退读取；旧 `capture-buffer-*.json` 会在插件首次启动时迁移到新目录并删除旧文件（旧文件损坏时保留不动）。确认不再需要的旧历史库可手动删除。
+- **遥测默认关闭**：AgentStore 在首次导入 mem0 前注入 `MEM0_TELEMETRY=false`（见 `config.yaml` 的 `env.MEM0_TELEMETRY`）；mem0 自身默认是开启的，所以必须由 AgentStore 显式关闭。需要排障或统计时可把 `env.MEM0_TELEMETRY` 或 shell 环境设为 `"true"`，重启服务后生效。
+- **开启遥测的风险**：开启后 mem0 会向 PostHog（`us.i.posthog.com`）发送匿名使用事件，包含未加盐的 MD5 用户标识、匿名 UUID、系统指纹（OS/架构/Python 版本等）、collection/provider 等配置名以及来源 IP；不包含记忆正文、查询内容或文件路径，但仍可能暴露部署环境信息。私有化或敏感场景应保持 `"false"`。设 `MEM0_TELEMETRY_SAMPLE_RATE=0` 并不等于关闭：采样只丢弃普通事件，`mem0.init`、`$identify` 等生命周期事件仍会发送；要彻底关闭必须使用 `MEM0_TELEMETRY=false`。
 
 ## 3. 安装（无需 Python）
 
@@ -666,6 +672,7 @@ vector_store:
 env:
   HF_HUB_OFFLINE: "0" # 离线/内网设为 "1"，并预先准备完整模型缓存
   HF_ENDPOINT: https://hf-mirror.com # 可选 HF 镜像；huggingface.co 不可达时可自动回退到 ModelScope
+  MEM0_TELEMETRY: "false" # mem0 遥测默认关闭；设为 "true" 会向 PostHog 发送匿名使用与环境指纹事件
 
 llm:
   provider: openai

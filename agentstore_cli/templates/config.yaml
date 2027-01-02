@@ -4,9 +4,10 @@
 # Credentials can be written literally here or use ${ENV_VAR} placeholders. Resolution order:
 # shell env > ~/.agentstore/exports > literals in this file.
 # This file also carries runtime settings for the OpenCode/zhanlu plugin under
-# plugins.agentstore. Legacy ~/.mem0/settings.json remains a per-key fallback;
-# plugin options in opencode.json/zhanlu.json can further restrict artifact capture
-# and override artifact extensions (ignore paths are unioned).
+# plugins.agentstore. Plugin JSON state lives in ~/.agentstore/.mem0/settings.json;
+# legacy ~/.mem0/settings.json remains a read-only per-key fallback. Plugin options
+# in opencode.json/zhanlu.json can further restrict artifact capture and override
+# artifact extensions (ignore paths are unioned).
 
 # Identity: all memory reads/writes normalize into this namespace.
 # Keep the same value on every device that shares the memory pool.
@@ -155,6 +156,13 @@ env:
   # HF_ENDPOINT: https://hf-mirror.com  # Optional Hugging Face mirror.
   # Explicit cache overrides must be absolute: the service does not expand "~" in this env value.
   # FASTEMBED_CACHE_PATH: /data/agentstore-fastembed # Optional pre-provisioned model cache.
+  # mem0 telemetry is off by default; setting "true" sends anonymous usage events to PostHog
+  # (unsalted MD5 identity, anonymous UUID, system fingerprint, collection names, source IP;
+  # never memory text or queries -- see the manual's local-state/telemetry section).
+  MEM0_TELEMETRY: "false"
+  # mem0 local state root (history.db, config.json, migration locks). Default ~/.agentstore/.mem0;
+  # override with an absolute path only if you need to relocate it off the home directory.
+  # MEM0_DIR: /data/agentstore-mem0
 
 # Memory refinement LLM, passed to mem0. Default: self-hosted Ollama.
 llm:
@@ -264,5 +272,6 @@ consolidation:
   # redaction:
   #   enabled: false
 
-# history_db_path and mem0 version are generated internally and are not YAML configuration keys.
+# mem0 version is generated internally; history_db_path is not a YAML configuration key -- mem0
+# defaults to <MEM0_DIR>/history.db, and MEM0_DIR defaults to ~/.agentstore/.mem0.
 # LanceDB local_mirror_* constructor parameters are not exposed through the YAML provider schema.

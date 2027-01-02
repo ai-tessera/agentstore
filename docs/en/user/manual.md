@@ -62,8 +62,8 @@ bumping the distiller's prompt version re-distills everything.
 ### 2.4 Tuning
 
 - **Batch size**: `plugins.agentstore.capture_every` in `~/.agentstore/config.yaml`
-  (default 10, applies live — no restart; legacy `~/.mem0/settings.json` still
-  provides per-key fallback). Leftover buffered messages flush before context
+  (default 10, applies live — no restart; `~/.agentstore/.mem0/settings.json`
+  and legacy `~/.mem0/settings.json` still provide per-key fallback). Leftover buffered messages flush before context
   compaction; on process exit an un-flushed remainder (< N) is lost, and
   consolidation is the backstop.
 - **Automatic-operation throttles**: `plugins.agentstore.compaction_min_interval_seconds` (default 1800) and `plugins.agentstore.auto_recall_min_interval_seconds` (default 60); `0` disables a throttle. The compaction gate covers pre-compaction `session_state` summary writes (identical summaries are also deduplicated) and compaction-time recall searches; the auto-recall gate covers prompt, resume, and bash-error recall searches. Explicit `add_memory`/`search_memories` are not throttled.
@@ -79,8 +79,9 @@ bumping the distiller's prompt version re-distills everything.
   options can further adjust artifact behavior: `artifactCapture: false` or config
   `artifact_capture: false` disables capture, `artifactIgnorePaths` is unioned
   with the config list, and `artifactExtensions` overrides the config extension
-  list. Legacy `~/.mem0/settings.json` remains a per-key fallback, and
-  `plugins.agentstore.opencode` / `.zl` allow per-host overrides.
+  list. `~/.agentstore/.mem0/settings.json` and legacy `~/.mem0/settings.json`
+  remain per-key fallbacks, and `plugins.agentstore.opencode` / `.zl` allow
+  per-host overrides.
 - **Disable the idle loop**: `consolidation.auto: false` in `config.yaml`, then
   `agentstore consolidate trigger` manually when you want a round.
 - **Session backup cadence**: sync writes per-message deltas while a session is
@@ -95,6 +96,12 @@ bumping the distiller's prompt version re-distills everything.
   refinement, tagging, consolidation). Raw session and knowledge-source
   evidence objects stay verbatim so refs and replay remain exact. The legacy
   `consolidation.redaction.enabled` key is still accepted.
+
+### 2.5 Local state and telemetry
+
+- **Where local state lives**: mem0 files are unified under `~/.agentstore/.mem0/`: `history.db` (per-node audit history, not authoritative memory data), `config.json` (mem0 anonymous ID, etc.), and possible `migrations_*` lock directories; plugin JSON state (`settings.json`, `capture-buffer-*.json`, `categories_setup.json`) lives in the same directory. These local files are disposable; authoritative data lives in the object storage bucket. Legacy `~/.mem0/history.db` and `~/.agentstore/history.db` are not migrated automatically; old `~/.mem0/settings.json` and `categories_setup.json` are only read as fallbacks when needed; old `capture-buffer-*.json` files are migrated to the new directory and removed on first plugin startup (a corrupt old file is left untouched). Delete old history databases manually once you no longer need them.
+- **Telemetry is off by default**: AgentStore injects `MEM0_TELEMETRY=false` before the first mem0 import (see `env.MEM0_TELEMETRY` in `config.yaml`); mem0 itself defaults to on, so AgentStore must turn it off explicitly. For troubleshooting or statistics you can set `env.MEM0_TELEMETRY` or the shell environment to `"true"` and restart the service.
+- **Risks of enabling telemetry**: when on, mem0 sends anonymous usage events to PostHog (`us.i.posthog.com`) containing an unsalted MD5 user identifier, anonymous UUID, system fingerprint (OS/architecture/Python version, etc.), configuration names such as collection/provider, and source IP; it does not include memory text, queries, or file paths, but it can still expose deployment-environment details. Keep it `"false"` for private or sensitive deployments. `MEM0_TELEMETRY_SAMPLE_RATE=0` is not a full off switch: sampling only drops regular events, while lifecycle events such as `mem0.init` and `$identify` still fire; use `MEM0_TELEMETRY=false` to disable telemetry completely.
 
 ## 3. Install (zero Python required)
 
@@ -845,6 +852,7 @@ vector_store:
 env:
   HF_HUB_OFFLINE: "0" # set "1" for offline/intranet use with a pre-seeded model cache
   HF_ENDPOINT: https://hf-mirror.com # optional mirror; unreachable huggingface.co can fall back to ModelScope
+  MEM0_TELEMETRY: "false" # mem0 telemetry is off by default; "true" sends anonymous usage and system-fingerprint events to PostHog
 
 llm:
   provider: openai

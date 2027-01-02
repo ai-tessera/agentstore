@@ -4,7 +4,7 @@
 
 ## 1. 它是什么
 
-AgentStore 是 **面向 AI agent 的记忆即服务（Memory-as-a-Service）**：agent 的记忆、会话和产物被持久化到**你自己的对象存储 bucket**（数据主权），并通过四个界面提供——`agentstore` CLI、REST API、MCP 服务器和 OpenCode 插件。关键的设计约束是：**对象存储是权威持久化层**（无外部数据库）。本地状态是可丢弃的：默认开启的 LanceDB 读取镜像位于 `~/.agentstore/vector-mirror`，缓存远端版本；mem0 的 SQLite 历史被迁移到 `~/.agentstore/history.db`，作为按节点的审计状态。
+AgentStore 是 **面向 AI agent 的记忆即服务（Memory-as-a-Service）**：agent 的记忆、会话和产物被持久化到**你自己的对象存储 bucket**（数据主权），并通过四个界面提供——`agentstore` CLI、REST API、MCP 服务器和 OpenCode 插件。关键的设计约束是：**对象存储是权威持久化层**（无外部数据库）。本地状态是可丢弃的：默认开启的 LanceDB 读取镜像位于 `~/.agentstore/vector-mirror`，缓存远端版本；mem0 的本地状态统一收拢在 `~/.agentstore/.mem0/`，其中 SQLite 历史 `history.db` 作为按节点的审计状态，`config.json` 保存 mem0 匿名 ID。
 
 ## 2. 进程拓扑
 
@@ -103,7 +103,7 @@ flowchart LR
 - **自动捕获内部机制**（`plugins/opencode/opencode-mem0.ts`）：
   `extractUserText` 保留非合成文本部分，`<10` 个字符的会被跳过；
   `flushCapture` 在缓冲区达到 `loadCaptureEvery()`
-  （`config.yaml` 的 `plugins.agentstore.capture_every`，默认 10，每次检查都重新读取；旧 `~/.mem0/settings.json` 回退）时触发，
+  （`config.yaml` 的 `plugins.agentstore.capture_every`，默认 10，每次检查都重新读取；`~/.agentstore/.mem0/settings.json` 与旧 `~/.mem0/settings.json` 回退）时触发，
   以及在 `experimental.session.compacting` 时触发（记录 `flush_reason`）；发送即忘、
   静默捕获异常——服务宕机永不阻塞对话。
 - **再蒸馏**：`_pending_sessions` 比较会话 `updated` 时间戳

@@ -119,16 +119,11 @@ budget:
         assert mem0_config["vector_store"]["provider"] == "lancedb_s3"
         assert mem0_config["vector_store"]["config"]["embedding_model_dims"] == 2560
 
-    def test_build_mem0_config_history_db_relocated(self, config_file, monkeypatch, tmp_path):
-        """history.db relocated from mem0's default ~/.mem0 into the agentstore state
-        dir (governance decision 2026-12-17); parent dir auto-created because mem0's
-        SQLiteManager does not makedirs."""
-        fake_home = tmp_path / "home"
-        fake_home.mkdir()
-        monkeypatch.setenv("HOME", str(fake_home))
+    def test_build_mem0_config_leaves_history_db_path_to_mem0_default(self, config_file):
+        """history.db follows mem0's default inside MEM0_DIR, bootstrapped to
+        ~/.agentstore/.mem0 before mem0 is imported (see agentstore/mem0_env.py)."""
         mem0_config = AgentStoreConfig(config_file).build_mem0_config()
-        assert mem0_config["history_db_path"] == str(fake_home / ".agentstore" / "history.db")
-        assert (fake_home / ".agentstore").is_dir()
+        assert "history_db_path" not in mem0_config
 
     def test_get_storage_config(self, config_file):
         config = AgentStoreConfig(config_file)

@@ -17,13 +17,17 @@ import typing
 import uuid
 from datetime import UTC, datetime
 
-from mem0 import Memory
+from .mem0_env import configure_mem0_environment
 
-from .llm_client import AgentStoreConfig
-from .models import Artifact, MemoryItem, SearchResult
-from .redaction import redact, redact_messages, redaction_enabled
-from .storage.factory import get_file_storage
-from .usage import BudgetExceeded, current_scope, current_session_id
+configure_mem0_environment()
+
+from mem0 import Memory  # noqa: E402
+
+from .llm_client import AgentStoreConfig  # noqa: E402
+from .models import Artifact, MemoryItem, SearchResult  # noqa: E402
+from .redaction import redact, redact_messages, redaction_enabled  # noqa: E402
+from .storage.factory import get_file_storage  # noqa: E402
+from .usage import BudgetExceeded, current_scope, current_session_id  # noqa: E402
 
 logger = logging.getLogger(__name__)
 

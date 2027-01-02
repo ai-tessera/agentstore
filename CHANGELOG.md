@@ -8,12 +8,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Artifact metadata (`filename`, `description`, `tags`, `updated_at`), original-filename capture for multipart/CLI/MCP/OpenCode uploads, `PATCH /artifacts/{artifact_id}`, and `agentstore art update`.
 - Metadata-only `GET /artifacts` and `agentstore art list` pagination (`page`/`page_size`, `--page`/`--size`), with best-effort filename recovery for legacy `_index` entries.
-- OpenCode/zl plugin settings under `plugins.agentstore` in `~/.agentstore/config.yaml`, with per-host `opencode`/`zl` overrides, legacy `~/.mem0/settings.json` per-key fallback, and configurable `artifact_extensions`.
+- OpenCode/zl plugin settings under `plugins.agentstore` in `~/.agentstore/config.yaml`, with per-host `opencode`/`zl` overrides, `~/.agentstore/.mem0/settings.json` plus legacy `~/.mem0/settings.json` per-key fallback, and configurable `artifact_extensions`.
+- Unified mem0 local state under `~/.agentstore/.mem0/` (via `MEM0_DIR` bootstrap before import) and mem0 telemetry disabled by default (`MEM0_TELEMETRY=false`, configurable under `env`).
 
 ### Changed
 
 - `agentstore art list` shows filename, tags, description, and saved/updated timestamps; `art save` accepts `--tags` and no longer defaults the description to the file path.
-- OpenCode/zl plugin runtime settings (`capture_every`, `global_search`, `default_scope`, automatic-operation throttles, and artifact capture) now live in `~/.agentstore/config.yaml` under `plugins.agentstore`; legacy `~/.mem0/settings.json` remains a per-key fallback and artifact plugin options can still adjust artifact settings.
+- OpenCode/zl plugin runtime settings (`capture_every`, `global_search`, `default_scope`, automatic-operation throttles, and artifact capture) now live in `~/.agentstore/config.yaml` under `plugins.agentstore`; `~/.agentstore/.mem0/settings.json` and legacy `~/.mem0/settings.json` remain per-key fallbacks and artifact plugin options can still adjust artifact settings.
+- mem0 `history_db_path` injection removed: `history.db` now follows mem0's default inside `MEM0_DIR` (`~/.agentstore/.mem0/history.db`).
 - OpenCode plugin artifact auto-capture now skips files inside other Git repositories, so editing a sibling repo from the current session does not create unexpected artifacts. It can be disabled or narrowed via plugin options (`artifactCapture`, `artifactIgnorePaths`, `artifactExtensions`) or `plugins.agentstore` config (`artifact_capture`, `artifact_ignore_paths`, `artifact_extensions`).
 
 ## [0.0.3] - 2026-12-27

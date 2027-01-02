@@ -34,9 +34,10 @@ echo "branch=${MEM0_BRANCH:-main}"
 Then resolve `default_scope` from `$HOME/.agentstore/config.yaml` (or
 `$AGENTSTORE_CONFIG`), in order: host override
 `plugins.agentstore.<host>.default_scope` (`opencode` or `zl`), shared
-`plugins.agentstore.default_scope`, legacy `~/.mem0/settings.json`
-`default_scope` (or `$AGENTSTORE_SETTINGS`), then `project`. Extract only the
-plugin section so credentials are not printed:
+`plugins.agentstore.default_scope`, `~/.agentstore/.mem0/settings.json`
+`default_scope`, legacy `~/.mem0/settings.json` `default_scope` (or
+`$AGENTSTORE_SETTINGS`), then `project`. Extract only the plugin section so
+credentials are not printed:
 
 ```bash
 _CFG="${AGENTSTORE_CONFIG:-$HOME/.agentstore/config.yaml}"
@@ -45,8 +46,10 @@ _CFG="${AGENTSTORE_CONFIG:-$HOME/.agentstore/config.yaml}"
   in_plugins && /^[^[:space:]#]/ { in_plugins=0 }
   in_plugins { print }
 ' "$_CFG"
-_LEGACY="${AGENTSTORE_SETTINGS:-$HOME/.mem0/settings.json}"
-[ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
+_JSON="${AGENTSTORE_SETTINGS:-$HOME/.agentstore/.mem0/settings.json}"
+[ -f "$_JSON" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_JSON" || true
+_LEGACY="$HOME/.mem0/settings.json"
+[ -z "${AGENTSTORE_SETTINGS:-}" ] && [ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
 ```
 
 Report the effective value.
@@ -54,7 +57,7 @@ Report the effective value.
 - `user_id`: from `MEM0_USER_ID`, falling back to `$USER`
 - `project_id`: from `MEM0_APP_ID`
 - `branch`: from `MEM0_BRANCH` (the plugin's resolved value; falls back to `main` outside a git repo)
-- `default_scope`: effective value from `plugins.agentstore` in `~/.agentstore/config.yaml` (host override > shared > legacy JSON fallback > `project`). This is the scope memory tools use when none is given; change it with `/agentstore-scope`.
+- `default_scope`: effective value from `plugins.agentstore` in `~/.agentstore/config.yaml` (host override > shared > `~/.agentstore/.mem0/settings.json` > legacy `~/.mem0/settings.json` > `project`). This is the scope memory tools use when none is given; change it with `/agentstore-scope`.
 
 PASS if `user_id` and `project_id` are non-empty. WARN if `project_id` is empty — the `shell.env` hook may not have fired (restart OpenCode). Report the branch verbatim from `MEM0_BRANCH`; never invent a string like `(not a git repo)`.
 

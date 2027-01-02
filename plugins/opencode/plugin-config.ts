@@ -3,11 +3,12 @@
  *
  * Primary source: `~/.agentstore/config.yaml` -> `plugins.agentstore`
  * (with optional per-host `opencode` / `zl` overrides).
- * Legacy fallback: `~/.mem0/settings.json` fills any key the YAML section omits.
+ * JSON fallback: `~/.agentstore/.mem0/settings.json`, then the pre-unification
+ * `~/.mem0/settings.json`, fills any key the YAML section omits.
  */
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 import { parse as parseYaml } from "yaml";
 
 export type PluginSettings = Record<string, unknown>;
@@ -22,14 +23,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** `AGENTSTORE_CONFIG` overrides the AgentStore service config path. */
-export function pluginConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.AGENTSTORE_CONFIG?.trim() || join(homeDir(env), ".agentstore", "config.yaml");
+function expandHome(path: string, home: string): string {
+  if (path === "~") return home;
+  if (path.startsWith("~/") || path.startsWith("~\\")) return join(home, path.slice(2));
+  return path;
 }
 
-/** `AGENTSTORE_SETTINGS` keeps working for legacy JSON settings and test injection. */
+/** `AGENTSTORE_CONFIG` overrides the AgentStore service config path. */
+export function pluginConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.AGENTSTORE_CONFIG?.trim();
+  return override ? expandHome(override, homeDir(env)) : join(homeDir(env), ".agentstore", "config.yaml");
+}
+
+/** Current JSON settings path; `AGENTSTORE_SETTINGS` overrides it for test injection. */
+export function pluginSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.AGENTSTORE_SETTINGS?.trim() || join(homeDir(env), ".agentstore", ".mem0", "settings.json");
+}
+
+/** Plugin local state directory (`~/.agentstore/.mem0` or the override's directory). */
+export function pluginStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  return dirname(pluginSettingsPath(env));
+}
+
+/** Pre-unification mem0 local state directory (`~/.mem0`). */
+export function legacyMem0Dir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(homeDir(env), ".mem0");
+}
+
+/** Pre-unification JSON path, read only when no `AGENTSTORE_SETTINGS` override is set. */
 export function legacySettingsPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.AGENTSTORE_SETTINGS?.trim() || join(homeDir(env), ".mem0", "settings.json");
+  return join(legacyMem0Dir(env), "settings.json");
 }
 
 function readLegacySettings(path: string): PluginSettings {
@@ -84,9 +107,11 @@ export function resolvePluginSettings(opts: {
 }
 
 export function loadPluginSettings(host: string, env: NodeJS.ProcessEnv = process.env): PluginSettings {
+  const current = readLegacySettings(pluginSettingsPath(env));
+  const older = env.AGENTSTORE_SETTINGS?.trim() ? {} : readLegacySettings(legacySettingsPath(env));
   return resolvePluginSettings({
     host,
-    legacy: readLegacySettings(legacySettingsPath(env)),
+    legacy: { ...older, ...current },
     section: readPluginsSection(pluginConfigPath(env)),
   });
 }

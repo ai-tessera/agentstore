@@ -4,7 +4,7 @@
 
 ## 1. What It Is
 
-AgentStore is **Memory-as-a-Service for AI agents**: agent memories, sessions, and artifacts are persisted to **your own object storage bucket** (data sovereignty), delivered through four surfaces — the `agentstore` CLI, a REST API, an MCP server, and an OpenCode plugin. The key design constraint: **object storage is the authoritative persistence layer** (no external database). Local state is disposable: a default-on LanceDB read mirror at `~/.agentstore/vector-mirror` caches remote versions, and mem0's SQLite history is relocated to `~/.agentstore/history.db` as per-node audit state.
+AgentStore is **Memory-as-a-Service for AI agents**: agent memories, sessions, and artifacts are persisted to **your own object storage bucket** (data sovereignty), delivered through four surfaces — the `agentstore` CLI, a REST API, an MCP server, and an OpenCode plugin. The key design constraint: **object storage is the authoritative persistence layer** (no external database). Local state is disposable: a default-on LanceDB read mirror at `~/.agentstore/vector-mirror` caches remote versions, and mem0's local state lives under `~/.agentstore/.mem0/`, where SQLite history `history.db` serves as per-node audit state and `config.json` stores mem0's anonymous ID.
 
 ## 2. Process Topology
 
@@ -105,7 +105,7 @@ Cross-cutting facts that do not belong to any single module:
 - **Auto-capture internals** (`plugins/opencode/opencode-mem0.ts`):
   `extractUserText` keeps non-synthetic text parts, `<10` chars skipped;
   `flushCapture` fires when the buffer reaches `loadCaptureEvery()`
-  (`plugins.agentstore.capture_every` in `config.yaml`, default 10, read fresh per check; legacy `~/.mem0/settings.json` fallback) and
+  (`plugins.agentstore.capture_every` in `config.yaml`, default 10, read fresh per check; `~/.agentstore/.mem0/settings.json` and legacy `~/.mem0/settings.json` fallback) and
   on `experimental.session.compacting` (`flush_reason` recorded); fire-and-forget
   with silent catch — service downtime never blocks chat.
 - **Re-distillation**: `_pending_sessions` compares session `updated` timestamps

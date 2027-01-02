@@ -248,11 +248,15 @@ vector_store:
 
 `env` 是任意环境变量映射，标量值会转成字符串后注入进程环境；已有 shell 环境优先。
 
-| 配置项                     | 类型   | 代码默认                        | 说明                                                                                                                            |
-| -------------------------- | ------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `env.HF_HUB_OFFLINE`       | string | 未设置                          | fastembed/Hugging Face 离线模式。建议写 `"0"` 或 `"1"`，并配合完整预置缓存。它不是 AgentStore 的全局禁网开关。                  |
-| `env.HF_ENDPOINT`          | string | 未设置                          | Hugging Face endpoint 或镜像，例如 `https://hf-mirror.com`。                                                                    |
-| `env.FASTEMBED_CACHE_PATH` | string | `~/.cache/agentstore-fastembed` | 默认 fastembed 模型缓存目录，由用户 home 目录解析。显式覆盖时可指向预置缓存，但必须使用绝对路径；服务不会展开该环境值中的 `~`。 |
+| 配置项                     | 类型   | 代码默认                                            | 说明                                                                                                                                                                                                                                                                   |
+| -------------------------- | ------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env.HF_HUB_OFFLINE`       | string | 未设置                                              | fastembed/Hugging Face 离线模式。建议写 `"0"` 或 `"1"`，并配合完整预置缓存。它不是 AgentStore 的全局禁网开关。                                                                                                                                                         |
+| `env.HF_ENDPOINT`          | string | 未设置                                              | Hugging Face endpoint 或镜像，例如 `https://hf-mirror.com`。                                                                                                                                                                                                           |
+| `env.FASTEMBED_CACHE_PATH` | string | `~/.cache/agentstore-fastembed`                     | 默认 fastembed 模型缓存目录，由用户 home 目录解析。显式覆盖时可指向预置缓存，但必须使用绝对路径；服务不会展开该环境值中的 `~`。                                                                                                                                        |
+| `env.MEM0_TELEMETRY`       | string | `"false"`（AgentStore 默认注入；mem0 自身默认开启） | mem0 遥测开关。AgentStore 在首次导入 mem0 前默认设为 `"false"`；写 `"true"` 会向 PostHog 发送匿名使用事件，包含未加盐 MD5 身份、匿名 UUID、系统指纹、collection 名与来源 IP（不含记忆正文与查询），私有化部署建议保持关闭。`MEM0_TELEMETRY_SAMPLE_RATE=0` 不等于关闭。 |
+| `env.MEM0_DIR`             | string | `~/.agentstore/.mem0`                               | mem0 本地状态根目录，保存 `history.db`、`config.json` 与迁移锁文件。可改为绝对路径迁移到其他位置；必须在首次导入 mem0 前生效。                                                                                                                                         |
+
+`env` 中的 `MEM0_TELEMETRY`/`MEM0_DIR` 由 AgentStore 的 mem0 启动引导在首次 `import mem0` 前注入（shell 环境 > 本配置 > 默认值）；修改后需重启服务。本地状态文件位置与遥测风险详见[用户手册 2.5 节](manual.md#25-本地状态与遥测)。
 
 严格离线使用前，先准备完整模型缓存，并执行：
 
@@ -396,7 +400,7 @@ S3 限额是费用保护而非实时硬熔断：达到上限后自动会话备�
 
 ## 14. `plugins`
 
-`plugins.agentstore` 是 OpenCode/zl 插件的统一运行时配置，由插件直接读取，API 服务不消费。修改后写入 `~/.agentstore/config.yaml`；YAML 不存在或无法解析时按空配置处理，此时仍会读取旧 `~/.mem0/settings.json` 作为逐键回退。
+`plugins.agentstore` 是 OpenCode/zl 插件的统一运行时配置，由插件直接读取，API 服务不消费。修改后写入 `~/.agentstore/config.yaml`；YAML 不存在或无法解析时按空配置处理，此时仍会读取 `~/.agentstore/.mem0/settings.json`，再回退到旧 `~/.mem0/settings.json` 作为逐键回退。
 
 ```yaml
 plugins:
@@ -425,15 +429,15 @@ plugins:
 | `plugins.agentstore.artifact_extensions`              | list    | `[md, markdown, pdf, pptx, docx, html, htm, png, jpg, jpeg, txt, svg]` | 覆盖自动捕获的后缀白名单；前导点会去掉并按小写去重。                          |
 | `plugins.agentstore.opencode` / `.zl`                 | mapping | 空                                                                     | 按宿主覆盖上面的标量键；嵌套对象不当作设置值。                                |
 
-合并优先级从低到高为：旧 `~/.mem0/settings.json` 逐键回退 < 共享 `plugins.agentstore` < 宿主覆盖 `plugins.agentstore.opencode`/`.zl`。插件 options（如 `artifactCapture`、`artifactIgnorePaths`、`artifactExtensions`）只针对 artifact 相关项：`artifactCapture: false` 或 `artifact_capture: false` 任一成立即关闭；`artifactExtensions` 优先于 `artifact_extensions`；`artifactIgnorePaths` 与 `artifact_ignore_paths` 取并集。`capture_every`、`default_scope` 和节流项每次操作重新读取；`global_search`、`artifact_capture`、扩展名和忽略路径在插件启动时读取，修改后需重启 OpenCode/zl。
+合并优先级从低到高为：旧 `~/.mem0/settings.json` 逐键回退 < `~/.agentstore/.mem0/settings.json` < 共享 `plugins.agentstore` < 宿主覆盖 `plugins.agentstore.opencode`/`.zl`。插件 options（如 `artifactCapture`、`artifactIgnorePaths`、`artifactExtensions`）只针对 artifact 相关项：`artifactCapture: false` 或 `artifact_capture: false` 任一成立即关闭；`artifactExtensions` 优先于 `artifact_extensions`；`artifactIgnorePaths` 与 `artifact_ignore_paths` 取并集。`capture_every`、`default_scope` 和节流项每次操作重新读取；`global_search`、`artifact_capture`、扩展名和忽略路径在插件启动时读取，修改后需重启 OpenCode/zl。
 
-`AGENTSTORE_CONFIG` 可覆盖 `config.yaml` 路径；`AGENTSTORE_SETTINGS` 可覆盖旧配置或测试注入的 JSON 路径。
+`AGENTSTORE_CONFIG` 可覆盖 `config.yaml` 路径；`AGENTSTORE_SETTINGS` 可覆盖插件 JSON 设置路径（设置后不再读取旧 `~/.mem0/settings.json`），也用于测试注入。
 
 ## 15. 兼容键与内部生成字段
 
 - `sync.opencode_url`：legacy 单 OpenCode target；新配置使用 `sync.targets`。
 - `consolidation.redaction.enabled`：旧脱敏开关；新配置使用顶层 `redaction.enabled`。
-- `history_db_path` 和 mem0 `version`：由 AgentStore 构建 mem0 配置时内部生成，不需要写入 YAML。
+- `history_db_path` 和 mem0 `version`：不写入 YAML。`version` 由 AgentStore 构建 mem0 配置时内部生成；`history_db_path` 留给 mem0 默认值，落在 `MEM0_DIR`（默认 `~/.agentstore/.mem0`）下的 `history.db`。
 - LanceDB 的 `local_mirror_enabled`、`local_mirror_path`、`local_mirror_max_bytes` 当前只是构造函数参数，不在 YAML 注册 Schema 中，不能作为已支持的配置键使用。
 
 修改配置后，先重启服务，再运行 `agentstore doctor` 检查 endpoint、凭证、embedder 和 bucket 连通性。

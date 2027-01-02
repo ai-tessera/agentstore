@@ -24,7 +24,7 @@ export FASTEMBED_CACHE_PATH=/home/hehe/.cache/agentstore-fastembed
 ```
 
 Note: **Running multiple embedded qdrant evaluation instances in parallel requires each
-to have its own HOME** (mem0's migration lock is fixed at ~/.mem0/migrations_qdrant):
+to have its own HOME** (mem0's migration lock lives under ~/.agentstore/.mem0/migrations_qdrant):
 `export HOME=<eval_directory>/home` (already shown in each evaluation script's README examples).
 
 ## Rule Generalization Evaluation (rule_eval)

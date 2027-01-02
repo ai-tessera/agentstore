@@ -51,9 +51,14 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import boto3
-from mem0 import Memory
 
-from agentstore.vector_stores.lancedb_s3 import register_lancedb_s3
+from agentstore.mem0_env import configure_mem0_environment
+
+configure_mem0_environment()
+
+from mem0 import Memory  # noqa: E402
+
+from agentstore.vector_stores.lancedb_s3 import register_lancedb_s3  # noqa: E402
 
 # ==============================================================================
 # Configuration

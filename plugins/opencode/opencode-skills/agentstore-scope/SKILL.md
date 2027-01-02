@@ -10,8 +10,8 @@ no explicit `scope` is given. The setting persists in `~/.agentstore/config.yaml
 under `plugins.agentstore.default_scope` (with optional `plugins.agentstore.opencode`
 / `plugins.agentstore.zl` host overrides), and the plugin reads the effective value
 fresh on each memory operation, so a change takes effect immediately in the current
-session. Legacy `~/.mem0/settings.json` still provides per-key fallback when the
-config key is absent.
+session. `~/.agentstore/.mem0/settings.json` and legacy `~/.mem0/settings.json`
+still provide per-key fallback when the config key is absent.
 
 The three scopes:
 
@@ -37,7 +37,7 @@ Look at the user's message for a target scope word: `project`, `session`, or
 
    - `plugins.agentstore.<host>.default_scope` in `$HOME/.agentstore/config.yaml` (or `$AGENTSTORE_CONFIG`), where `<host>` is `opencode` or `zl` if that override block sets the key;
    - otherwise shared `plugins.agentstore.default_scope`;
-   - otherwise `default_scope` in legacy `$HOME/.mem0/settings.json` (or `$AGENTSTORE_SETTINGS`);
+   - otherwise `default_scope` in `$HOME/.agentstore/.mem0/settings.json`, then legacy `$HOME/.mem0/settings.json` (or `$AGENTSTORE_SETTINGS`);
    - otherwise `project` (the default).
 
    Extract only the plugin section so credentials in `storage`/`llm`/`embedder` never enter context:
@@ -49,8 +49,10 @@ Look at the user's message for a target scope word: `project`, `session`, or
      in_plugins && /^[^[:space:]#]/ { in_plugins=0 }
      in_plugins { print }
    ' "$_CFG"
-   _LEGACY="${AGENTSTORE_SETTINGS:-$HOME/.mem0/settings.json}"
-   [ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
+   _JSON="${AGENTSTORE_SETTINGS:-$HOME/.agentstore/.mem0/settings.json}"
+   [ -f "$_JSON" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_JSON" || true
+   _LEGACY="$HOME/.mem0/settings.json"
+   [ -z "${AGENTSTORE_SETTINGS:-}" ] && [ -f "$_LEGACY" ] && grep -oE '"(default_scope|global_search)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' "$_LEGACY" || true
    ```
 
    If the override blocks disagree, report the current host's effective value and mention the other override. Treat a missing or invalid file as having no keys.
@@ -148,8 +150,8 @@ Look at the user's message for a target scope word: `project`, `session`, or
    ```
 
    Do not rewrite the whole config file from JSON or drop fields such as
-   `global_search`, `capture_every`, or unrelated sections. Leave the legacy
-   `~/.mem0/settings.json` untouched; the YAML value takes precedence.
+   `global_search`, `capture_every`, or unrelated sections. Leave the JSON
+   settings files untouched; the YAML value takes precedence.
 
 3. Confirm:
 
@@ -171,8 +173,9 @@ Look at the user's message for a target scope word: `project`, `session`, or
 
 - This only changes the **default**. Any memory tool call can still pass an
   explicit `scope` to override it for that one call.
-- Effective precedence is host override > shared `plugins.agentstore` > legacy
-  `~/.mem0/settings.json` > built-in default (`project`).
+- Effective precedence is host override > shared `plugins.agentstore` >
+  `~/.agentstore/.mem0/settings.json` > legacy `~/.mem0/settings.json` >
+  built-in default (`project`).
 - `delete_all_memories` deliberately ignores the default scope: deleting
   user-wide always requires an explicit `scope="global"`, so changing the
   default can never turn a routine cleanup into a cross-project wipe.

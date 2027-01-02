@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { loadPluginSettings, pluginConfigPath, resolvePluginSettings } from "./plugin-config";
+import { loadPluginSettings, pluginConfigPath, pluginStateDir, resolvePluginSettings } from "./plugin-config";
 
 const originalConfig = process.env.AGENTSTORE_CONFIG;
 const originalSettings = process.env.AGENTSTORE_SETTINGS;
@@ -102,5 +102,22 @@ describe("plugin config resolution", () => {
     expect(pluginConfigPath({ HOME: "/tmp/home-a", AGENTSTORE_CONFIG: "/tmp/custom.yaml" } as any)).toBe(
       "/tmp/custom.yaml",
     );
+    expect(pluginConfigPath({ HOME: "/tmp/home-a", AGENTSTORE_CONFIG: "~/custom.yaml" } as any)).toBe(
+      "/tmp/home-a/custom.yaml",
+    );
+  });
+
+  test("JSON state defaults to ~/.agentstore/.mem0 with read-only ~/.mem0 fallback", () => {
+    const root = mkdtempSync(join(tmpdir(), "as-plugin-state-"));
+    const oldFile = join(root, ".mem0", "settings.json");
+    const newFile = join(root, ".agentstore", ".mem0", "settings.json");
+    mkdirSync(join(root, ".mem0"), { recursive: true });
+    mkdirSync(join(root, ".agentstore", ".mem0"), { recursive: true });
+    writeFileSync(oldFile, JSON.stringify({ capture_every: 4, default_scope: "session" }));
+    writeFileSync(newFile, JSON.stringify({ capture_every: 6 }));
+    const env = { HOME: root } as any;
+
+    expect(pluginStateDir(env)).toBe(join(root, ".agentstore", ".mem0"));
+    expect(loadPluginSettings("opencode", env)).toEqual({ capture_every: 6, default_scope: "session" });
   });
 });
